@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.4]
+
+### Changed
+- `http` bumped to 0.7.2 and `file` to 0.4.2. Request heads that HTTP
+  requires a server to reject (whitespace before a header colon, bare CR or
+  LF, conflicting Content-Length values, no empty line after the headers)
+  now get a 400.
+
 ## [0.12.3]
 
 ### Changed
