@@ -26,8 +26,14 @@
           (set! i (+ i 1)))
         (let-do [p (web-request-status &buf cursor)]
           (set! status @(Pair.a &p))
-          (set! cursor @(Pair.b &p)))))
+          ; as the server does: the cursor only resumes an incomplete request
+          (set! cursor (if (= status 0) @(Pair.b &p) 0)))))
     status))
+
+; Bytes the first request in `buf` takes up, or 0 while it is incomplete.
+(defn request-length [buf cursor]
+  (let [st (web-request-status buf cursor)]
+    (if (= @(Pair.a &st) 1) @(Pair.b &st) 0)))
 
 ; `n` copies of U+00E4, so the byte length is twice the character count
 (defn wide-chars [n]
@@ -289,7 +295,11 @@
              (Array (Fn [&Request &(Map String String) Response] Response))
              [])
            buf (String.to-bytes raw)
-           d (web-dispatch-first! &(echo-app) &bh &ah &buf 0)]
+           d (web-dispatch-first! &(echo-app)
+                                  &bh
+                                  &ah
+                                  &buf
+                                  (request-length &buf 0))]
     (Pair.init
       (match-ref &d
         (WebDispatch.Respond resp _) @(Response.body resp)
@@ -2518,7 +2528,7 @@
   ; -- request-length: where a pipelined next request begins --
   (assert-equal test
     (String.length "GET /a HTTP/1.1\r\nHost: x\r\n\r\n")
-    (web-request-length
+    (request-length
       &(String.to-bytes
         "GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n")
       0)
@@ -2526,7 +2536,7 @@
 
   (assert-equal test
     (String.length "POST /e HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello")
-    (web-request-length
+    (request-length
       &(String.to-bytes
         "POST /e HTTP/1.1\r\nContent-Length: 5\r\n\r\nhelloGET /b HTTP/1.1\r\n\r\n")
       0)
@@ -2535,7 +2545,7 @@
   (assert-equal test
     (String.length
       "POST /e HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-T: 1\r\nX-U: 2\r\n\r\n")
-    (web-request-length
+    (request-length
       &(String.to-bytes
         "POST /e HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-T: 1\r\nX-U: 2\r\n\r\nGET /b HTTP/1.1\r\n\r\n")
       0)
@@ -2544,7 +2554,7 @@
   (assert-equal test
     (String.length
       "POST /e HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
-    (web-request-length
+    (request-length
       &(String.to-bytes
         "POST /e HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\nGET /b HTTP/1.1\r\n\r\n")
       0)
@@ -2553,33 +2563,36 @@
   (assert-equal test
     (String.length
       "POST /e HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-T: 1\r\n\r\n")
-    (let [buf (String.to-bytes
-            "POST /e HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-T: 1\r\n\r\nGET /b HTTP/1.1\r\n\r\n")]
-      (web-request-length &buf @(Pair.b &(web-request-status &buf 0))))
-    "the cursor of a finished chunk walk finds the same end")
+    (let-do [buf (String.to-bytes
+               "POST /e HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-T: 1\r\n\r\nGET /b HTTP/1.1\r\n\r\n")
+             ; cut inside the trailer section
+             part (Array.prefix &buf 69)
+             cursor @(Pair.b &(web-request-status &part 0))]
+      (request-length &buf cursor))
+    "a chunk walk resumed inside the trailer section finds the same end")
 
   (assert-equal test
     (String.length "POST /e HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello")
-    (web-request-length
+    (request-length
       &(String.to-bytes "POST /e HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello")
       0)
     "a lone request takes up the whole buffer")
 
   (assert-equal test
     0
-    (web-request-length
+    (request-length
       &(String.to-bytes "POST /e HTTP/1.1\r\nContent-Length: 5\r\n\r\nhel")
       0)
     "a request still short of its body has no length yet")
 
   (assert-equal test
     0
-    (web-request-length &(String.to-bytes "GET /a HTTP/1.1\r\nHost: x\r\n") 0)
+    (request-length &(String.to-bytes "GET /a HTTP/1.1\r\nHost: x\r\n") 0)
     "a request still short of its headers has no length yet")
 
   (assert-equal test
     0
-    (web-request-length
+    (request-length
       &(String.to-bytes
         "POST /e HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-T: 1\r\n")
       0)
@@ -2587,7 +2600,7 @@
 
   (assert-equal test
     0
-    (web-request-length
+    (request-length
       &(String.to-bytes
         "POST /e HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\nGET /b HTTP/1.1\r\n\r\n")
       0)

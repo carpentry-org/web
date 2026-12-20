@@ -1573,43 +1573,34 @@ stream and any proxy in front of it from timing out.")
       (Maybe.Nothing) (the (Array Byte) []))))
 
 ; Whether `buf` holds a whole HTTP request: 1 complete, 0 needs more bytes,
-; -1 malformed (400). Paired with the chunk cursor for `web-chunked-status`.
+; -1 malformed (400). Paired with the chunk cursor to resume
+; `web-chunked-status` from while incomplete, and with the bytes the first
+; request takes up once complete, so a pipelined next request is not read as
+; its body. Without framing a request ends at its headers (RFC 9112 §6.3).
 (hidden web-request-status)
 (defn web-request-status [buf cursor]
   (match (web-parse-framing buf)
     (Maybe.Nothing) (Pair.init 0 0)
     (Maybe.Just f)
-      (cond
-        @(WebFraming.malformed &f) (Pair.init -1 0)
-        @(WebFraming.chunked &f)
-          (web-chunked-status buf @(WebFraming.body-start &f) cursor)
-        (match-ref (WebFraming.content-length &f)
-          (Maybe.Just cl)
-            (Pair.init
-              (if (>= (- (Array.length buf) @(WebFraming.body-start &f)) @cl)
-                1
-                0)
-              0)
-          (Maybe.Nothing) (Pair.init 1 0)))))
+      (let [start @(WebFraming.body-start &f)]
+        (cond
+          @(WebFraming.malformed &f) (Pair.init -1 0)
+          @(WebFraming.chunked &f)
+            (let [st (web-chunked-status buf start cursor)]
+              (if (= @(Pair.a &st) 1)
+                ; a finished walk's cursor is the negated offset of the final
+                ; empty line
+                (Pair.init 1 (+ (- 0 @(Pair.b &st)) 2))
+                st))
+          (match-ref (WebFraming.content-length &f)
+            (Maybe.Just cl)
+              (if (>= (- (Array.length buf) start) @cl)
+                (Pair.init 1 (+ start @cl))
+                (Pair.init 0 0))
+            (Maybe.Nothing) (Pair.init 1 start))))))
 
 (hidden web-request-complete?)
 (defn web-request-complete? [buf] @(Pair.a &(web-request-status buf 0)))
-
-; Bytes the first request in `buf` takes up once complete, else 0. A complete
-; chunked request's cursor is the negated offset of its final empty line.
-(hidden web-request-length)
-(defn web-request-length [buf cursor]
-  (let [st (web-request-status buf cursor)]
-    (if (/= @(Pair.a &st) 1)
-      0
-      (match (web-parse-framing buf)
-        (Maybe.Nothing) 0
-        (Maybe.Just f)
-          (if @(WebFraming.chunked &f)
-            (+ (- 0 @(Pair.b &st)) 2)
-            (match-ref (WebFraming.content-length &f)
-              (Maybe.Just cl) (+ @(WebFraming.body-start &f) @cl)
-              (Maybe.Nothing) @(WebFraming.body-start &f)))))))
 
 ; Cuts `buf` down to its first `n` bytes and returns the bytes after them.
 (hidden web-split-tail!)
@@ -2347,10 +2338,11 @@ stream and any proxy in front of it from timing out.")
                                          buf))]
                       (WebDispatch.Respond @(Pair.a &pair) @(Pair.b &pair)))))))))
 
-; Dispatches the first request in `buf` alone, leaving only what followed it.
+; Dispatches the first `n` bytes of `buf` as one request, leaving only what
+; followed them.
 (hidden web-dispatch-first!)
-(defn web-dispatch-first! [app before-hooks after-hooks buf cursor]
-  (let-do [tail (web-split-tail! buf (web-request-length buf cursor))
+(defn web-dispatch-first! [app before-hooks after-hooks buf n]
+  (let-do [tail (web-split-tail! buf n)
            d (web-dispatch-request app before-hooks after-hooks buf)]
     (TcpStream.clear-buf buf)
     (for [i 0 (Array.length &tail)]
@@ -3180,7 +3172,9 @@ fallback.")
                                         (web-request-status buf cursor))
                                       (Pair.init 0 0))
                    status @(Pair.a &st)]
-            (Map.put! (ConnState.chunk-cursor cs) &fd (Pair.b &st))
+            (Map.put! (ConnState.chunk-cursor cs)
+                      &fd
+                      &(if (= status 0) @(Pair.b &st) 0))
             ; headers complete: negate read-start (see http-timeout-close?)
             (let [rs (Map.get (ConnState.read-start cs) &fd)]
               (when-do (and (> rs 0)
@@ -3209,7 +3203,7 @@ fallback.")
                       ())))))
             (when-do (/= status 0)
               (Map.put! (ConnState.read-start cs) &fd &0)
-              (let [next-cursor @(Pair.b &st)
+              (let [req-len @(Pair.b &st)
                     decision (if (< status 0)
                       (WebDispatch.Invalid)
                       (Map.value-ref! (ConnState.read-bufs cs)
@@ -3219,7 +3213,7 @@ fallback.")
                                                              before-hooks
                                                              after-hooks
                                                              buf
-                                                             next-cursor))
+                                                             req-len))
                                       (WebDispatch.Invalid)))]
                 (match decision
                   ; Malformed request — send 400 and close
