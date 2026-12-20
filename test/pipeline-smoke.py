@@ -57,7 +57,7 @@ def take_response(buf):
     return status, buf[end + 4:end + 4 + length], buf[end + 4 + length:]
 
 
-def exchange(payload, count):
+def exchange(payload, count, body_after_100=None, then_close=False):
     sock = socket.create_connection((HOST, PORT), timeout=TIMEOUT)
     deadline = time.monotonic() + TIMEOUT
     got = []
@@ -69,6 +69,8 @@ def exchange(payload, count):
             if r is not None:
                 got.append((r[0], r[1]))
                 buf = r[2]
+                if r[0] == 100 and body_after_100 is not None:
+                    sock.sendall(body_after_100)
                 continue
             left = deadline - time.monotonic()
             if left <= 0:
@@ -80,6 +82,20 @@ def exchange(payload, count):
                 raise Failure("timed out after %d of %d responses" % (len(got), count))
             if not chunk:
                 raise Failure("connection closed after %d of %d responses" % (len(got), count))
+            buf += chunk
+        while then_close:
+            left = deadline - time.monotonic()
+            if buf or left <= 0:
+                raise Failure("still open or sent more after %d responses" % count)
+            sock.settimeout(left)
+            try:
+                chunk = sock.recv(65536)
+            except socket.timeout:
+                chunk = b"?"
+            except ConnectionResetError:
+                break
+            if not chunk:
+                break
             buf += chunk
     finally:
         sock.close()
@@ -106,14 +122,24 @@ CASES = [
     ("a large echo, then a file, then a GET",
      post("/echo", BIG) + get("/static/index.html") + get("/ok"),
      [(200, BIG), (200, INDEX), (200, b"ok")]),
+    ("a GET, then a POST that waits for 100 Continue",
+     get("/ok") + b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n"
+     b"Expect: 100-continue\r\n\r\n",
+     [(200, b"ok"), (100, b""), (200, b"hello")],
+     {"body_after_100": b"hello"}),
+    ("nothing after Connection: close is answered",
+     get("/ok") + b"GET /ok HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+     + get("/ok"),
+     [(200, b"ok"), (200, b"ok")],
+     {"then_close": True}),
 ]
 
 
 def main():
     failed = 0
-    for label, payload, want in CASES:
+    for label, payload, want, *opts in CASES:
         try:
-            got = exchange(payload, len(want))
+            got = exchange(payload, len(want), **(opts[0] if opts else {}))
             if got != want:
                 raise Failure("expected %r, got %r" % (short(want), short(got)))
             print("pipeline: %s: ok" % label)
