@@ -531,28 +531,6 @@ based on its extension, matched case-insensitively, so `photo.JPG` and
         (web-ends-with? &lowered ".pdf") @"application/pdf"
         @"application/octet-stream")))
 
-  (doc file "creates a 200 OK response by reading `path` from disk. Returns
-a 404 Not Found response if the file is missing or unreadable. The
-`Content-Type` header is inferred from the file extension via
-[`content-type-for`](#content-type-for). An `ETag` header is computed
-from the SHA-1 hash of the file contents.")
-  (defn file [path]
-    (match (File.open-with path "r")
-      (Result.Error _) (not-found)
-      (Result.Success f)
-        (match (File.read-all &f)
-          (Result.Error _) (do (File.close f) (not-found))
-          (Result.Success contents)
-            (let-do [ct-k @"Content-Type"
-                     ct-v [(content-type-for path)]
-                     etag (fmt "\"%s\""
-                               &(SHA1.hex-digest &(String.to-bytes &contents)))
-                     et-k @"ETag"
-                     et-v [etag]
-                     hdrs (Map.put (Map.put {} &ct-k &ct-v) &et-k &et-v)]
-              (File.close f)
-              (init 200 @"OK" @"HTTP/1.1" [] hdrs contents)))))
-
   (doc chunked "creates a response with `Transfer-Encoding: chunked`.
 
 The body is built from an array of chunk strings, each encoded with the
@@ -594,7 +572,8 @@ file contents.
 
 The server advertises `Accept-Ranges: bytes` and honours a single
 `Range` request against the transfer, answering `206 Partial Content`
-with a `Content-Range` header (or `416` when unsatisfiable).")
+with a `Content-Range` header (or `416` when unsatisfiable). A `path` that is
+missing, unreadable or a directory is answered with a `404`.")
   (defn sendfile [path]
     (let [fd (IO.Raw.open path IO.Raw.O-RDONLY)]
       (if (< fd 0)
@@ -613,7 +592,36 @@ with a `Content-Range` header (or `416` when unsatisfiable).")
                   (with-header @"Content-Type" (content-type-for path))
                   (with-header @"X-Sendfile" @path)
                   (with-header @"ETag" etag)
-                  (with-header @"Last-Modified" (web-http-date mt))))))))))
+                  (with-header @"Last-Modified" (web-http-date mt)))))))))
+
+  (doc file "creates a 200 OK response by reading `path` from disk. Returns
+a 404 Not Found response if the file is missing or unreadable. The
+`Content-Type` header is inferred from the file extension via
+[`content-type-for`](#content-type-for). An `ETag` header is computed
+from the SHA-1 hash of the file contents.
+
+A file with a NUL byte does not fit the `String` body and is answered with
+[`sendfile`](#sendfile) instead: the body is empty, and the `ETag` comes from
+the modification time and size.")
+  (defn file [path]
+    (if (web-is-directory? path)
+      (not-found)
+      (match (File.open-with path "r")
+        (Result.Error _) (not-found)
+        (Result.Success f)
+          (match (the (Result (Array Byte) String) (File.read-all &f))
+            (Result.Error _) (do (File.close f) (not-found))
+            (Result.Success bytes)
+              (let-do [contents (String.from-bytes &bytes)]
+                (File.close f)
+                (if (< (String.length &contents) (Array.length &bytes))
+                  (sendfile path)
+                  (let [ct-k @"Content-Type"
+                        ct-v [(content-type-for path)]
+                        et-k @"ETag"
+                        et-v [(fmt "\"%s\"" &(SHA1.hex-digest &bytes))]
+                        hdrs (Map.put (Map.put {} &ct-k &ct-v) &et-k &et-v)]
+                    (init 200 @"OK" @"HTTP/1.1" [] hdrs contents)))))))))
 
 ; The raw bytes of the body of the request being served right now, kept
 ; alongside the parsed `Request` because a `Request` body is a `String` and so
@@ -2028,6 +2036,18 @@ stream and any proxy in front of it from timing out.")
       (Response.set-body @"")
       (Response.set-headers h))))
 
+; The fd and size of the file at `path`, opened for reading, or Nothing when it
+; is missing, unreadable or a directory.
+(hidden web-open-file)
+(defn web-open-file [path]
+  (let [fd (if (web-is-directory? path) -1 (IO.Raw.open path IO.Raw.O-RDONLY))]
+    (if (< fd 0)
+      (Maybe.Nothing)
+      (let [size (IO.Raw.fstat-size fd)]
+        (if (< size 0l)
+          (do (ignore (IO.Raw.close-fd fd)) (Maybe.Nothing))
+          (Maybe.Just (Pair.init fd size)))))))
+
 ; Strip the response body for HEAD requests while preserving Content-Length.
 ; For sendfile responses, computes Content-Length from the file and removes
 ; X-Sendfile so the server does not attempt a file transfer.
@@ -2037,19 +2057,17 @@ stream and any proxy in front of it from timing out.")
 (defn web-strip-head-body [resp]
   (match (web-sendfile-path &resp)
     (Maybe.Just sf-path)
-      (let [ffd (IO.Raw.open &sf-path IO.Raw.O-RDONLY)]
-        (if (< ffd 0)
-          (Response.not-found)
-          (let-do [sz (IO.Raw.fstat-size ffd)]
-            (ignore (IO.Raw.close-fd ffd))
-            (if (< sz 0l)
-              (Response.not-found)
-              (match (web-resolve-marker &resp sz)
-                (RangeResolution.Full)
-                  (web-head-full (web-strip-range-marker resp) sz)
-                (RangeResolution.Partial start end)
-                  (web-head-partial (web-strip-range-marker resp) start end sz)
-                (RangeResolution.Unsatisfiable) (web-range-not-satisfiable sz))))))
+      (match (web-open-file &sf-path)
+        (Maybe.Nothing) (web-strip-head-body (Response.not-found))
+        (Maybe.Just file)
+          (let-do [sz @(Pair.b &file)]
+            (ignore (IO.Raw.close-fd @(Pair.a &file)))
+            (match (web-resolve-marker &resp sz)
+              (RangeResolution.Full)
+                (web-head-full (web-strip-range-marker resp) sz)
+              (RangeResolution.Partial start end)
+                (web-head-partial (web-strip-range-marker resp) start end sz)
+              (RangeResolution.Unsatisfiable) (web-range-not-satisfiable sz))))
     (Maybe.Nothing)
       (if (or (Map.contains? (Response.headers &resp) "Transfer-Encoding")
               (web-bodyless-status? @(Response.code &resp)))
@@ -2501,19 +2519,24 @@ Events are one-way, so anything the client writes to the stream is ignored.
                                      (SSERoute.init pattern handler))))
 
   (doc static-dir "registers a wildcard GET route that serves files from
-`dir` on disk via sendfile. Register after API routes so it acts as a
-fallback.")
+`dir` on disk via sendfile, using `index.html` for directory paths. Register
+after API routes so it acts as a fallback.")
   (defn static-dir [app dir]
     (route app
            @"GET"
            @"*"
            (fn [req params]
-             (let [path (web-request-path req)
-                   rel (if (String.empty? &path) @"index.html" path)]
-               (if (not (web-safe-path? &rel))
-                 (Response.not-found)
-                 (Response.sendfile
-                   &(String.append &(String.append &dir "/") &rel)))))))
+             (let [rel (web-request-path req)
+                   path (fmt "%s/%s" &dir &rel)]
+               (cond
+                 (not (web-safe-path? &rel)) (Response.not-found)
+                 (web-is-directory? &path)
+                   (Response.sendfile
+                     &(String.append &path
+                                     (if (web-ends-with? &path "/")
+                                       "index.html"
+                                       "/index.html")))
+                 (Response.sendfile &path))))))
 
   (def max-request-size 1048576)
   (def idle-timeout 60)
@@ -2589,42 +2612,39 @@ fallback.")
     (match (web-sendfile-path &resp)
       (Maybe.Nothing) (web-serialize-response resp ka -1l)
       (Maybe.Just p)
-        (let [ffd (IO.Raw.open &p IO.Raw.O-RDONLY)]
-          (if (< ffd 0)
-            (web-serialize-response (Response.not-found) ka -1l)
-            (let [sz (IO.Raw.fstat-size ffd)]
-              (if (< sz 0l)
-                (do
-                  (ignore (IO.Raw.close-fd ffd))
-                  (web-serialize-response (Response.not-found) ka -1l))
-                (match (web-resolve-marker &resp sz)
-                  (RangeResolution.Full)
-                    (do
-                      (Map.put! (ConnState.sf-fds cs) &fd &ffd)
-                      (Map.put! (ConnState.sf-offsets cs) &fd &0l)
-                      (Map.put! (ConnState.sf-sizes cs) &fd &sz)
-                      (web-serialize-response
-                        (web-accept-ranges (web-strip-range-marker resp))
-                        ka
-                        sz))
-                  (RangeResolution.Partial start end)
-                    (do
-                      (Map.put! (ConnState.sf-fds cs) &fd &ffd)
-                      (Map.put! (ConnState.sf-offsets cs) &fd &start)
-                      (Map.put! (ConnState.sf-sizes cs) &fd &(+ end 1l))
-                      (web-serialize-response
-                        (web-partial-headers (web-strip-range-marker resp)
-                                             start
-                                             end
-                                             sz)
-                        ka
-                        (+ (- end start) 1l)))
-                  (RangeResolution.Unsatisfiable)
-                    (do
-                      (ignore (IO.Raw.close-fd ffd))
-                      (web-serialize-response (web-range-not-satisfiable sz)
-                                              ka
-                                              -1l)))))))))
+        (match (web-open-file &p)
+          (Maybe.Nothing) (web-serialize-response (Response.not-found) ka -1l)
+          (Maybe.Just file)
+            (let [ffd @(Pair.a &file)
+                  sz @(Pair.b &file)]
+              (match (web-resolve-marker &resp sz)
+                (RangeResolution.Full)
+                  (do
+                    (Map.put! (ConnState.sf-fds cs) &fd &ffd)
+                    (Map.put! (ConnState.sf-offsets cs) &fd &0l)
+                    (Map.put! (ConnState.sf-sizes cs) &fd &sz)
+                    (web-serialize-response
+                      (web-accept-ranges (web-strip-range-marker resp))
+                      ka
+                      sz))
+                (RangeResolution.Partial start end)
+                  (do
+                    (Map.put! (ConnState.sf-fds cs) &fd &ffd)
+                    (Map.put! (ConnState.sf-offsets cs) &fd &start)
+                    (Map.put! (ConnState.sf-sizes cs) &fd &(+ end 1l))
+                    (web-serialize-response
+                      (web-partial-headers (web-strip-range-marker resp)
+                                           start
+                                           end
+                                           sz)
+                      ka
+                      (+ (- end start) 1l)))
+                (RangeResolution.Unsatisfiable)
+                  (do
+                    (ignore (IO.Raw.close-fd ffd))
+                    (web-serialize-response (web-range-not-satisfiable sz)
+                                            ka
+                                            -1l)))))))
 
   (hidden conn-cleanup)
   (defn conn-cleanup [cs sse-routes poll fd]

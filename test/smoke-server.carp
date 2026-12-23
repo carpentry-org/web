@@ -83,6 +83,14 @@
                    (App.WSP @"/ws/proto" [@"smoke-v2" @"smoke-v1"] ws-proto)
                    (App.SSE @"/events" events)
                    (App.SSE @"/quiet" quiet)
+                   (App.GET @"/png"
+                            (fn [r p]
+                              (Response.file "test/static-fixtures/img/red.png")))
+                   (App.GET @"/dir"
+                            (fn [r p] (Response.sendfile "test/static-fixtures")))
+                   (App.GET @"/missing"
+                            (fn [r p]
+                              (Response.sendfile "test/static-fixtures/nope")))
                    (StaticFile.mount @"/static" @"test/static-fixtures"))
            bh (the
              (Array (Fn [&Request &(Map String String)] (Maybe Response)))

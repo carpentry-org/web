@@ -129,8 +129,9 @@ Prints `GET /path 200 3ms` for each request. Works with any `log` backend
   (static "public"))
 ```
 
-Serves `public/index.html` at `/`. Paths with `..` return 404. Content
-types are inferred from file extensions.
+Serves `public/index.html` at `/` and a subdirectory's `index.html` at its
+path. Paths with `..` return 404. Content types are inferred from file
+extensions.
 
 ### Custom error pages
 

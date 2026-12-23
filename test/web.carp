@@ -68,16 +68,27 @@
     (RangeResolution.Full) -1l
     (RangeResolution.Unsatisfiable) -1l))
 
-; builds the response for the raw request `raw` against a static-file app
-; rooted at test/static-fixtures (index.html is 11 bytes)
-(defn static-resp [raw]
-  (let [app (StaticFile.mount (App.create) @"/static" @"test/static-fixtures")
-        bh (the (Array (Fn [&Request &(Map String String)] (Maybe Response))) [])
+; builds `app`'s response for the raw request `raw`, without hooks
+(defn app-resp [app raw]
+  (let [bh (the (Array (Fn [&Request &(Map String String)] (Maybe Response))) [])
         ah (the
           (Array (Fn [&Request &(Map String String) Response] Response))
           [])
-        pair (web-build-response &app &bh &ah &(String.to-bytes raw))]
+        pair (web-build-response app &bh &ah &(String.to-bytes raw))]
     @(Pair.a &pair)))
+
+; builds the response for the raw request `raw` against a static-file app
+; rooted at test/static-fixtures (index.html is 11 bytes)
+(defn static-resp [raw]
+  (app-resp
+    &(StaticFile.mount (App.create) @"/static" @"test/static-fixtures")
+    raw))
+
+; `App.static-dir`'s response to `req`, a method and a path
+(defn static-dir-resp [req]
+  (app-resp
+    &(App.static-dir (App.create) @"test/static-fixtures")
+    &(fmt "%s HTTP/1.1\r\nHost: x\r\n\r\n" req)))
 
 (defn header-val [resp name]
   @(Array.unsafe-first
@@ -1428,6 +1439,21 @@
     @(Response.code &(static-resp "HEAD /static/index.html HTTP/1.1\r\n\r\n"))
     "static HEAD without a range stays 200")
 
+  ; -- HEAD for a sendfile target that is not a file is a bodyless 404 --
+  (assert-equal test
+    404
+    @(Response.code
+      &(web-strip-head-body (Response.sendfile "test/static-fixtures/sub")))
+    "HEAD for a sendfile of a directory is a 404")
+  (assert-equal test
+    ""
+    (Response.body &(static-dir-resp "HEAD /nope"))
+    "HEAD for a missing static file has no body")
+  (assert-equal test
+    "9"
+    &(header-val &(static-dir-resp "HEAD /nope") "Content-Length")
+    "HEAD for a missing static file keeps the 404's Content-Length")
+
   ; -- chunked request body reaches the handler decoded --
   (assert-equal test
     "hello world"
@@ -2773,6 +2799,73 @@
                          "nonexistent.txt"
                          &[@"index.html"]))
     "serve returns 404 for missing file")
+
+  ; -- App.static-dir --
+  (assert-equal test
+    "test/static-fixtures/sub/index.html"
+    &(header-val &(static-dir-resp "GET /sub/") "X-Sendfile")
+    "static-dir serves a directory's index.html")
+
+  (assert-equal test
+    "test/static-fixtures/sub/index.html"
+    &(header-val &(static-dir-resp "GET /sub") "X-Sendfile")
+    "static-dir serves a directory's index.html without a trailing slash")
+
+  (assert-equal test
+    404
+    @(Response.code &(static-dir-resp "HEAD /img"))
+    "static-dir answers a directory without an index.html with a 404")
+
+  (assert-equal test
+    "test/static-fixtures/sub/style.css"
+    &(header-val &(static-dir-resp "GET /sub/style.css") "X-Sendfile")
+    "static-dir serves a file")
+
+  (assert-equal test
+    "test/static-fixtures/index.html"
+    &(header-val &(static-dir-resp "GET /") "X-Sendfile")
+    "static-dir serves index.html at the root")
+
+  (assert-equal test
+    404
+    @(Response.code &(static-dir-resp "GET /sub/../../web.carp"))
+    "static-dir rejects .. traversal")
+
+  ; -- Response.file --
+  (assert-equal test
+    "test/static-fixtures/img/red.png"
+    &(header-val
+      &(Response.file "test/static-fixtures/img/red.png")
+      "X-Sendfile")
+    "a binary file is sent with sendfile")
+
+  (assert-equal test
+    "69"
+    &(header-val
+      &(web-strip-head-body (Response.file "test/static-fixtures/img/red.png"))
+      "Content-Length")
+    "a binary file keeps its whole length")
+
+  (assert-false test
+    (=
+      &(header-val &(Response.file "test/static-fixtures/img/red.png") "ETag")
+      &(header-val &(Response.file "test/static-fixtures/img/blue.png") "ETag"))
+    "two binary files do not share an ETag")
+
+  (assert-equal test
+    "root index\n"
+    (Response.body &(Response.file "test/static-fixtures/index.html"))
+    "a text file is read into the body")
+
+  (assert-equal test
+    &(fmt "\"%s\"" &(SHA1.hex-digest &(String.to-bytes "root index\n")))
+    &(header-val &(Response.file "test/static-fixtures/index.html") "ETag")
+    "a text file's ETag is the SHA-1 of its contents")
+
+  (assert-equal test
+    404
+    @(Response.code &(Response.file "test/static-fixtures/sub"))
+    "Response.file of a directory is a 404")
 
   ; -- StaticFile.mount --
   (assert-equal test
