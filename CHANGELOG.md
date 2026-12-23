@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## [0.13.0]
 
 ### Added
 - `App.max-header-size` (default 64 KiB) limits the request line and headers of
   a request. They used to be limited only by `App.max-request-size`.
+
+### Changed
+- `http` bumped to 0.7.3, `socket` to 0.2.7 and `orm` to 0.5.4. An HTTP/1.1
+  request without a `Host`, a repeated or invalid `Host`, and a control
+  character other than a tab in a header now get a 400.
 
 ### Fixed
 - **`Response.file` sends a binary file whole.** The file was cut at its first
