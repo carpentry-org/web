@@ -311,6 +311,9 @@
 (defn echo-app []
   (-> (App.create)
       (App.GET @"/a" (fn [r p] (Response.text (fmt "a:%s" (Request.body r)))))
+      (App.GET @"/raw"
+               (fn [r p]
+                 (Response.text (Int.str (Array.length &*web-raw-body*)))))
       (App.POST @"/e" (fn [r p] (Response.text @(Request.body r))))))
 
 ; dispatches the first request in `raw`: its response body and what is left
@@ -335,6 +338,72 @@
         (WebDispatch.UpgradeRequired) @"upgrade required"
         (WebDispatch.SSEOpen _ _ _) @"stream")
       (String.from-bytes &buf))))
+
+; every byte value once, so also a NUL first and bytes that are not UTF-8
+(defn all-bytes [] (Array.repeat-indexed 256 (fn [i] (Byte.from-int i))))
+
+; a request for `line`, a method and a path, with the body `data`
+(defn request-with [line data]
+  (let-do [buf (String.to-bytes
+             &(fmt
+               "%s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n"
+               line
+               (Array.length data)))]
+    (push-bytes! &buf data)
+    buf))
+
+; the same with a chunk for each byte
+(defn request-with-chunks [line data]
+  (let-do [buf (String.to-bytes
+             &(fmt
+               "%s HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+               line))]
+    (for [i 0 (Array.length data)]
+      (do
+        (push-bytes! &buf &(String.to-bytes "1\r\n"))
+        (Array.push-back! &buf @(Array.unsafe-nth data i))
+        (push-bytes! &buf &(String.to-bytes "\r\n"))))
+    (push-bytes! &buf &(String.to-bytes "0\r\n\r\n"))
+    buf))
+
+; what `Request.body-bytes` is in the handler of the request `raw`
+(defn body-in-handler [raw]
+  (let [app (App.PUT (App.create)
+                     @"/"
+                     (fn [r -p] (Response.text (str &(Request.body-bytes r)))))
+        pair (web-build-response &app &(no-hooks-before) &(no-hooks) raw)]
+    @(Response.body (Pair.a &pair))))
+
+; how many bytes `Request.body-bytes` has in a before-hook and in an after-hook
+(defn body-size [req] (Int.str (Array.length &(Request.body-bytes req))))
+(defn body-sizes-in-hooks [raw]
+  (let [app (App.PUT (App.create) @"/" (fn [-r -p] (Response.text @"")))
+        bh (the
+          (Array (Fn [&Request &(Map String String)] (Maybe Response)))
+          [(fn [r -p] (Maybe.Just (Response.text (body-size r))))])
+        ah (the
+          (Array (Fn [&Request &(Map String String) Response] Response))
+          [(fn [r -p resp] (Response.set-body resp (body-size r)))])
+        before (web-build-response &app &bh &(no-hooks) raw)
+        after (web-build-response &app &(no-hooks-before) &ah raw)]
+    (fmt "%s %s"
+         (Response.body (Pair.a &before))
+         (Response.body (Pair.a &after)))))
+
+; the status `line` is answered with, and how many bytes of its body are left
+(defn left-after [line]
+  (let-do [app (-> (App.create)
+                   (App.GET @"/" (fn [-r -p] (Response.text @"hi")))
+                   (StaticFile.mount @"/static" @"test/static-fixtures"))
+           bh (the
+             (Array (Fn [&Request &(Map String String)] (Maybe Response)))
+             [CORS.before-hook])
+           d (web-dispatch-request &app
+                                   &bh
+                                   &(no-hooks)
+                                   &(request-with line &(all-bytes)))
+           req (parse-req "GET / HTTP/1.1\r\nHost: x\r\n\r\n")]
+    (fmt "%d %d" (dispatch-code &d) (Array.length &(Request.body-bytes &req)))))
 
 (deftest test
   ; -- Response.text --
@@ -413,6 +482,44 @@
     @(Response.code
       &(Response.with-status (Response.text @"created") 201 @"Created"))
     "with-status sets code")
+
+  ; -- Request.body-bytes --
+  (assert-equal test
+    &(str &(all-bytes))
+    &(body-in-handler &(request-with "PUT /" &(all-bytes)))
+    "body-bytes is the whole body of a request")
+  (assert-equal test
+    "[80b 78b 0b 71b 0b]"
+    &(body-in-handler &(request-with-chunks "PUT /" &[80b 78b 0b 71b 0b]))
+    "body-bytes is the dechunked body of a request")
+  (assert-equal test
+    "256 256"
+    &(body-sizes-in-hooks &(request-with "PUT /" &(all-bytes)))
+    "body-bytes is the whole body in a before-hook and in an after-hook")
+  (assert-equal test
+    &(String.to-bytes "hi")
+    &(do
+      (ignore (body-in-handler &(request-with "PUT /" &(all-bytes))))
+      (Request.body-bytes
+        &(parse-req "PUT / HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhi")))
+    "body-bytes of a request built by hand is that request's body")
+  (assert-equal test
+    0
+    (do
+      (ignore (body-in-handler &(request-with "PUT /" &(all-bytes))))
+      (Array.length
+        &(Request.body-bytes &(parse-req "GET / HTTP/1.1\r\nHost: x\r\n\r\n"))))
+    "body-bytes of an empty request built by hand is empty")
+  (assert-equal test
+    &[@"200 0" @"200 0" @"200 0" @"204 0" @"404 0" @"404 0" @"-1 0"]
+    &[(left-after "GET /")
+      (left-after "HEAD /")
+      (left-after "GET /static/index.html")
+      (left-after "OPTIONS /")
+      (left-after "GET /nope")
+      (left-after "DELETE /")
+      (left-after "BREW /")]
+    "no answer leaves the bytes of its request behind")
 
   ; -- exact match --
   (assert-true test
@@ -3389,12 +3496,10 @@
     "a request without framing has an empty body and leaves the next request")
 
   (assert-equal test
-    0
-    (do
-      (ignore
-        (dispatch-first
-          "GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n"))
-      (Array.length &*web-raw-body*))
+    "0"
+    (Pair.a
+      &(dispatch-first
+        "GET /raw HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n"))
     "the raw body of a request without framing holds none of the next request")
 
   (assert-equal test

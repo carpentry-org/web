@@ -80,6 +80,10 @@
                                       &(match (Request.header r "Content-Length")
                                         (Maybe.Just v) v
                                         (Maybe.Nothing) @"none")))))
+                   (App.PUT @"/sha1"
+                            (fn [r p]
+                              (Response.text
+                                (SHA1.hex-digest &(Request.body-bytes r)))))
                    (App.WS @"/ws/echo" ws-echo)
                    (App.WSP @"/ws/proto" [@"smoke-v2" @"smoke-v1"] ws-proto)
                    (App.SSE @"/events" events)

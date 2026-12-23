@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+- `Request.body-bytes` returns the whole body of a request as an `(Array Byte)`,
+  such as an uploaded image or zip. `Request.body` ends at its first NUL byte.
+
 ### Changed
 - A worker of `(workers N)` that exits or crashes is replaced, after a pause of
   a second if it lived less than one. A line on stderr says how it ended.

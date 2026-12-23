@@ -626,13 +626,33 @@ the modification time and size.")
 ; The raw bytes of the body of the request being served right now, kept
 ; alongside the parsed `Request` because a `Request` body is a `String` and so
 ; ends at its first NUL byte. Set once per request, just before the hooks and
-; the handler run. One event loop is single-threaded and a worker is its own
-; process, so exactly one request is in flight per process at a time.
+; the handler run, and cleared after them. One event loop is single-threaded and
+; a worker is its own process, so exactly one request is in flight per process
+; at a time.
 (hidden *web-raw-body*)
 (def *web-raw-body* (the (Array Byte) []))
 
 (hidden web-set-raw-body!)
 (defn web-set-raw-body! [bs] (set! *web-raw-body* bs))
+
+(defmodule Request
+  (doc body-bytes "returns the whole body of a request as bytes. `Request.body`
+is a `String` and so ends at its first NUL byte.
+
+```
+(defn put-image [req params]
+  (let [png (Request.body-bytes req)]
+    (Response.text (fmt \"got %d bytes\" (Array.length &png)))))
+```
+
+Only valid while the request is being served, which is the whole of a handler
+and of a before- or after-hook. Holding on to the bytes is fine, but calling it
+later is not. For a request that did not come from the server, such as one built
+in a test, it returns the bytes of `Request.body`.")
+  (defn body-bytes [req]
+    (if (= &(String.from-bytes &*web-raw-body*) (body req))
+      @&*web-raw-body*
+      (String.to-bytes (body req)))))
 
 (doc Form "provides helpers for parsing `application/x-www-form-urlencoded`
 and `multipart/form-data` request bodies.")
@@ -1944,6 +1964,7 @@ stream and any proxy in front of it from timing out.")
   (let-do [r resp]
     (for [i 0 (Array.length hooks)]
       (set! r (~(Array.unsafe-nth hooks i) req params r)))
+    (web-set-raw-body! [])
     r))
 
 (deftype RangeResolution
