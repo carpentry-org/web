@@ -249,6 +249,18 @@ non-blocking event loop. HTTP keep-alive is supported. WebSocket, event
 stream, and HTTP connections share the same event loop. Large responses
 drain across multiple writable events without stalling other connections.
 
+### Workers
+
+```clojure
+(defserver "0.0.0.0" 3000
+  (workers 4)
+  (GET "/" hello))
+```
+
+`(workers 4)` serves with four processes, each with its own memory. SIGTERM or
+SIGINT to their parent stops them all, and a worker that ends is replaced.
+SIGKILL to the parent can't be caught and leaves the workers running.
+
 ## Testing
 
 ```

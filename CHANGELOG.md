@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- A worker of `(workers N)` that exits or crashes is replaced, after a pause of
+  a second if it lived less than one. A line on stderr says how it ended.
+
+### Fixed
+- **A signal to the parent stops a server with workers.** `docker stop` and
+  `kill` reach only the parent, which ignored SIGTERM and SIGINT, so all
+  processes went on. It now stops the workers and returns when they have ended.
+- With `(workers N)`, a port that is taken is reported once instead of by every
+  worker, and output that was buffered before the start is no longer repeated
+  by the workers.
+
 ## [0.13.0]
 
 ### Added
