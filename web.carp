@@ -1251,6 +1251,15 @@ stream and any proxy in front of it from timing out.")
    sse-routes (Array SSERoute)
    error-handler (Fn [&Request Int String] Response)])
 
+; The size limits, declared ahead of the main (defmodule App ...) block for the
+; request gate below.
+(defmodule App
+  (def max-header-line 8192)
+  (doc max-header-size
+    "the most bytes a request's request line and headers may take up together.")
+  (def max-header-size 65536)
+  (def max-request-size 1048576))
+
 ; Index of the CR opening the CRLFCRLF that ends the header block, or -1.
 (hidden web-header-end-index)
 (defn web-header-end-index [buf]
@@ -1316,8 +1325,10 @@ stream and any proxy in front of it from timing out.")
                    (and (>= @(Array.unsafe-nth buf i) 48b)
                         (<= @(Array.unsafe-nth buf i) 57b)))
       (set! digits (+ digits 1))
-      (when (< v 100000000)
-        (set! v (+ (* v 10) (- (Byte.to-int @(Array.unsafe-nth buf i)) 48))))
+      (set! v
+            (if (< v 100000000)
+              (+ (* v 10) (- (Byte.to-int @(Array.unsafe-nth buf i)) 48))
+              2000000000))
       (set! i (+ i 1)))
     (while (and (< i limit) (web-ows? @(Array.unsafe-nth buf i)))
       (set! i (+ i 1)))
@@ -1358,7 +1369,7 @@ stream and any proxy in front of it from timing out.")
           (set! hex false)
           (do
             (set! digits (+ digits 1))
-            (when (< v 100000000) (set! v (+ (* v 16) d)))
+            (set! v (if (< v 100000000) (+ (* v 16) d) 2000000000))
             (set! i (+ i 1))))))
     (while (and (< i limit) (web-ows? @(Array.unsafe-nth buf i)))
       (set! i (+ i 1)))
@@ -1382,7 +1393,8 @@ stream and any proxy in front of it from timing out.")
     (Pair.init status p)))
 
 ; Walks the chunk framing at `body-start` (RFC 7230 §4.1), skipping over data
-; bytes: 1 complete, 0 needs more bytes, -1 malformed. Resumes from `cursor`
+; bytes: 1 complete, 0 needs more bytes, -1 malformed, -413 when a chunk
+; declares more than App.max-request-size leaves room for. Resumes from `cursor`
 ; (positive: chunk-size line, negative: negated trailer line, 0: start over),
 ; which is range-checked, not validated — every path that clears the read
 ; buffer must reset it.
@@ -1411,6 +1423,8 @@ stream and any proxy in front of it from timing out.")
                   (set! status @(Pair.a &t))
                   (set! next-cursor (- 0 @(Pair.b &t)))
                   (set! done true))
+              (> size (- App.max-request-size (+ nl 4)))
+                (do (set! status -413) (set! done true))
               (< (- len (+ nl 2)) (+ size 2))
                 (do (set! next-cursor pos) (set! done true))
               (let [after (+ (+ nl 2) size)]
@@ -1572,32 +1586,68 @@ stream and any proxy in front of it from timing out.")
       (Maybe.Just bs) bs
       (Maybe.Nothing) (the (Array Byte) []))))
 
+; The negated status a head of at least `head-len` bytes is refused with: -414
+; for its request line, -431 for its size, 0 when it fits.
+(hidden web-head-refusal)
+(defn web-head-refusal [buf head-len]
+  (let [line-end (+ App.max-header-line 2)]
+    (cond
+      (and (>= (Array.length buf) line-end)
+           (< (web-crlf-index buf 0 line-end) 0))
+        -414
+      (> head-len (Int.min App.max-header-size App.max-request-size)) -431
+      0)))
+
 ; Whether `buf` holds a whole HTTP request: 1 complete, 0 needs more bytes,
-; -1 malformed (400). Paired with the chunk cursor to resume
-; `web-chunked-status` from while incomplete, and with the bytes the first
-; request takes up once complete, so a pipelined next request is not read as
-; its body. Without framing a request ends at its headers (RFC 9112 §6.3).
+; -1 malformed (400), -413, -414 or -431 too large. Paired with the chunk cursor
+; to resume `web-chunked-status` from while incomplete, and with the bytes the
+; first request takes up once complete, so a pipelined next request is not read
+; as its body. Without framing a request ends at its headers (RFC 9112 §6.3).
 (hidden web-request-status)
 (defn web-request-status [buf cursor]
   (match (web-parse-framing buf)
-    (Maybe.Nothing) (Pair.init 0 0)
+    (Maybe.Nothing)
+      (Pair.init (web-head-refusal buf (+ (Array.length buf) 1)) 0)
     (Maybe.Just f)
-      (let [start @(WebFraming.body-start &f)]
+      (let [start @(WebFraming.body-start &f)
+            head (web-head-refusal buf start)]
         (cond
           @(WebFraming.malformed &f) (Pair.init -1 0)
+          (< head 0) (Pair.init head 0)
           @(WebFraming.chunked &f)
-            (let [st (web-chunked-status buf start cursor)]
-              (if (= @(Pair.a &st) 1)
-                ; a finished walk's cursor is the negated offset of the final
-                ; empty line
-                (Pair.init 1 (+ (- 0 @(Pair.b &st)) 2))
+            (let [st (web-chunked-status buf start cursor)
+                  whole (= @(Pair.a &st) 1)
+                  ; a finished walk's cursor is the negated offset of the final
+                  ; empty line
+                  n (if whole (+ (- 0 @(Pair.b &st)) 2) (Array.length buf))]
+              (cond
+                (< @(Pair.a &st) 0) st
+                (> n App.max-request-size) (Pair.init -413 0)
+                whole (Pair.init 1 n)
                 st))
           (match-ref (WebFraming.content-length &f)
             (Maybe.Just cl)
-              (if (>= (- (Array.length buf) start) @cl)
-                (Pair.init 1 (+ start @cl))
+              (cond
+                (> @cl (- App.max-request-size start)) (Pair.init -413 0)
+                (>= (- (Array.length buf) start) @cl)
+                  (Pair.init 1 (+ start @cl))
                 (Pair.init 0 0))
             (Maybe.Nothing) (Pair.init 1 start))))))
+
+; The final response for a `web-request-status`: a 400 unless it is a size one.
+(hidden web-refusal)
+(defn web-refusal [status]
+  (let [reason (cond
+          (= status -413) @"Content Too Large"
+          (= status -414) @"URI Too Long"
+          (= status -431) @"Request Header Fields Too Large"
+          @"Bad Request")]
+    (Response.init (if (< status -1) (- 0 status) 400)
+                   @&reason
+                   @"HTTP/1.1"
+                   []
+                   {}
+                   reason)))
 
 (hidden web-request-complete?)
 (defn web-request-complete? [buf] @(Pair.a &(web-request-status buf 0)))
@@ -2182,10 +2232,6 @@ stream and any proxy in front of it from timing out.")
         (web-if-modified-since? req resp)
       (web-etag-match? req resp))))
 
-; Forward-declare App.max-header-line so top-level validation helpers can
-; reference it before the main (defmodule App ...) block.
-(defmodule App (def max-header-line 8192))
-
 ; Check whether a method token is a standard HTTP method (RFC 7231 + PATCH).
 (defn web-valid-method? [m]
   (or (= m "GET")
@@ -2204,7 +2250,7 @@ stream and any proxy in front of it from timing out.")
         first-crlf (String.find-crlf raw 0 len)]
     (cond
       (< first-crlf 0) (Maybe.Just (Response.bad-request))
-      (> first-crlf App.max-header-line) (Maybe.Just (Response.bad-request))
+      (> first-crlf App.max-header-line) (Maybe.Just (web-refusal -414))
       (let [request-line &(String.byte-slice raw 0 first-crlf)
             sp1 (String.index-of request-line \space)]
         (if (< sp1 0)
@@ -2402,7 +2448,8 @@ stream and any proxy in front of it from timing out.")
    sse-route-idx (Map Int Int)
    sse-params (Map Int (Map String String))
    sse-last-id (Map Int (Maybe String))
-   sse-last-tick (Map Int Int)])
+   sse-last-tick (Map Int Int)
+   linger-start (Map Int Int)])
 
 (defmodule App
   (doc create "creates an empty App with no routes and a default error handler.")
@@ -2515,7 +2562,6 @@ fallback.")
                  (Response.sendfile
                    &(String.append &(String.append &dir "/") &rel)))))))
 
-  (def max-request-size 1048576)
   (def idle-timeout 60)
   (def header-timeout 15)
   (def request-timeout 60)
@@ -2530,17 +2576,46 @@ fallback.")
   (hidden sweep-interval)
   (def sweep-interval 30)
 
+  (private linger-idle)
+  (hidden linger-idle)
+  (def linger-idle 5)
+
+  (private linger-total)
+  (hidden linger-total)
+  (def linger-total 30)
+
   (hidden queue-close)
   (defn queue-close [cs fd] (Array.push-back! (ConnState.to-close cs) fd))
 
-  ; Queue `wbuf` as the connection's last write: the read buffer is dropped and
-  ; the connection closes once it drains.
+  (hidden conn-done-writing)
+  (defn conn-done-writing [cs poll fd]
+    (let-do [ka (Map.get (ConnState.keep-alives cs) &fd)]
+      (Map.remove! (ConnState.write-bufs cs) &fd)
+      (Map.remove! (ConnState.write-positions cs) &fd)
+      (Map.remove! (ConnState.keep-alives cs) &fd)
+      (cond
+        ka
+          (do
+            (Map.put! (ConnState.read-start cs) &fd &0)
+            (Map.put! (ConnState.chunk-cursor cs) &fd &0)
+            (ignore (Poll.modify poll fd poll-read)))
+        (Map.contains? (ConnState.linger-start cs) &fd)
+          (do
+            (Map.update-value! (ConnState.streams cs)
+                               &fd
+                               &(fn [s] (TcpStream.shutdown-write s)))
+            (ignore (Poll.modify poll fd poll-read)))
+        (queue-close cs fd))))
+
+  ; Queue `wbuf` as the connection's last write; once it drains, the connection
+  ; lingers half-closed, dropping what the client still sends (RFC 9112 §9.6).
   (hidden send-final)
   (defn send-final [cs poll fd stream wbuf]
     (let-do [buf-len (Array.length &wbuf)]
       (Map.put! (ConnState.write-bufs cs) &fd &wbuf)
       (Map.put! (ConnState.write-positions cs) &fd &0)
       (Map.put! (ConnState.keep-alives cs) &fd &false)
+      (Map.put! (ConnState.linger-start cs) &fd &(System.time))
       (Map.update-value! (ConnState.read-bufs cs)
                          &fd
                          &(fn [b] (TcpStream.clear-buf b)))
@@ -2557,20 +2632,12 @@ fallback.")
             (do
               (Map.put! (ConnState.write-positions cs) &fd &n0)
               (ignore (Poll.modify poll fd poll-write)))
-          (queue-close cs fd)))))
+          (conn-done-writing cs poll fd)))))
 
-  (hidden conn-done-writing)
-  (defn conn-done-writing [cs poll fd]
-    (let-do [ka (Map.get (ConnState.keep-alives cs) &fd)]
-      (Map.remove! (ConnState.write-bufs cs) &fd)
-      (Map.remove! (ConnState.write-positions cs) &fd)
-      (Map.remove! (ConnState.keep-alives cs) &fd)
-      (if ka
-        (do
-          (Map.put! (ConnState.read-start cs) &fd &0)
-          (Map.put! (ConnState.chunk-cursor cs) &fd &0)
-          (ignore (Poll.modify poll fd poll-read)))
-        (queue-close cs fd))))
+  ; When a lingering connection is closed even if its client keeps it open.
+  (hidden linger-deadline)
+  (defn linger-deadline [start last-active]
+    (Int.min (+ last-active linger-idle) (+ start linger-total)))
 
   (hidden conn-done-sendfile)
   (defn conn-done-sendfile [cs poll fd]
@@ -2660,6 +2727,7 @@ fallback.")
       (Map.remove! (ConnState.last-active cs) &fd)
       (Map.remove! (ConnState.read-start cs) &fd)
       (Map.remove! (ConnState.chunk-cursor cs) &fd)
+      (Map.remove! (ConnState.linger-start cs) &fd)
       (when-do (Map.contains? (ConnState.sf-fds cs) &fd)
         (ignore (IO.Raw.close-fd (Map.get (ConnState.sf-fds cs) &fd)))
         (Map.remove! (ConnState.sf-fds cs) &fd)
@@ -2788,10 +2856,10 @@ fallback.")
               (ignore (Poll.modify poll fd poll-write)))
           (conn-done-writing cs poll fd)))))
 
-  ; The protocol is one-way, so a readable event is either the peer going away
-  ; or bytes with nowhere to go.
-  (hidden handle-sse-readable)
-  (defn handle-sse-readable [cs -poll fd]
+  ; Nothing reads the input of an SSE stream or a lingering connection, so a
+  ; readable event is either the peer going away or bytes with nowhere to go.
+  (hidden discard-readable)
+  (defn discard-readable [cs fd]
     (match (Map.get-maybe (ConnState.streams cs) &fd)
       (Maybe.Nothing) ()
       (Maybe.Just stream)
@@ -2805,9 +2873,11 @@ fallback.")
           (cond
             (= n TcpStream.read-blocked) ()
             (<= n 0) (queue-close cs fd)
-            (Map.update-value! (ConnState.read-bufs cs)
-                               &fd
-                               &(fn [b] (TcpStream.clear-buf b)))))))
+            (do
+              (Map.put! (ConnState.last-active cs) &fd &(System.time))
+              (Map.update-value! (ConnState.read-bufs cs)
+                                 &fd
+                                 &(fn [b] (TcpStream.clear-buf b))))))))
 
   (hidden handle-ws-upgrade)
   (defn handle-ws-upgrade [cs
@@ -3216,13 +3286,13 @@ fallback.")
                                                              req-len))
                                       (WebDispatch.Invalid)))]
                 (match decision
-                  ; Malformed request — send 400 and close
+                  ; Malformed or oversized request — answer it and close
                   (WebDispatch.Invalid)
                     (send-final cs
                                 poll
                                 fd
                                 &stream2
-                                (web-serialize-response (Response.bad-request)
+                                (web-serialize-response (web-refusal status)
                                                         false
                                                         -1l))
                   ; RFC 6455 §4.2.1: bad Sec-WebSocket-Version → 426
@@ -3287,12 +3357,13 @@ fallback.")
 
   (hidden handle-readable)
   (defn handle-readable [cs app before-hooks after-hooks poll fd]
-    ; Active WebSocket and Server-Sent Events connections bypass HTTP parsing
+    ; WebSocket, SSE and lingering connections bypass HTTP parsing
     (cond
       (Map.contains? (ConnState.ws-route-idx cs) &fd)
         (handle-ws-readable cs (App.ws-routes app) poll fd)
-      (Map.contains? (ConnState.sse-route-idx cs) &fd)
-        (handle-sse-readable cs poll fd)
+      (or (Map.contains? (ConnState.sse-route-idx cs) &fd)
+          (Map.contains? (ConnState.linger-start cs) &fd))
+        (discard-readable cs fd)
       (match (Map.get-maybe (ConnState.streams cs) &fd)
         (Maybe.Nothing) ()
         (Maybe.Just stream)
@@ -3308,15 +3379,7 @@ fallback.")
               (<= n 0) (queue-close cs fd)
               (do
                 (Map.put! (ConnState.last-active cs) &fd &(System.time))
-                (let [too-big (Map.value-ref! (ConnState.read-bufs cs)
-                                              &fd
-                                              &(fn [buf]
-                                                (> (Array.length buf)
-                                                   App.max-request-size))
-                                              false)]
-                  (if too-big
-                    (queue-close cs fd)
-                    (serve-buffered cs app before-hooks after-hooks poll fd)))))))))
+                (serve-buffered cs app before-hooks after-hooks poll fd)))))))
 
   (doc ws-ping-action "Decides what to do for a WebSocket connection's ping
     state. Returns 0 (nothing), 1 (send ping), or 2 (close as dead).
@@ -3424,6 +3487,11 @@ fallback.")
                     (Map.put! (ConnState.write-positions cs) &rfd &0)
                     (Map.put! (ConnState.keep-alives cs) &rfd &true)
                     (ignore (Poll.modify poll rfd poll-write))))))
+            (Map.contains? (ConnState.linger-start cs) &rfd)
+            (when (>= now
+                      (linger-deadline (Map.get (ConnState.linger-start cs) &rfd)
+                                       ts))
+              (queue-close cs rfd))
             ; HTTP: slow-loris headers, slow-drip bodies, and idle connections
             (let [rs (Map.get (ConnState.read-start cs) &rfd)]
               (when (http-timeout-close? rs
@@ -3445,24 +3513,31 @@ fallback.")
   (private poll-timeout-ms)
   (hidden poll-timeout-ms)
   (doc poll-timeout-ms "milliseconds `Poll.wait` may block: the sweep interval,
-or the time until the earliest SSE tick comes due, whichever is sooner.
+or the time until the earliest SSE tick or linger deadline comes due, whichever
+is sooner.
 
 Streams with a pending write are ignored, since their fd already wakes the
 loop on writability and [`sweep-idle`](#sweep-idle) skips their tick anyway.")
   (defn poll-timeout-ms [cs sse-routes]
-    (if (or (Array.empty? sse-routes) (< App.sse-tick-interval 1))
-      (* 1000 sweep-interval)
-      (let-do [now (System.time)
-               keys (Map.keys (ConnState.sse-last-tick cs))
-               soonest sweep-interval]
-        (for [j 0 (Array.length &keys)]
-          (let [rfd @(Array.unsafe-nth &keys j)]
-            (unless (Map.contains? (ConnState.write-bufs cs) &rfd)
-              (let [due (- (+ (Map.get (ConnState.sse-last-tick cs) &rfd)
-                              App.sse-tick-interval)
-                           now)]
-                (when (< due soonest) (set! soonest due))))))
-        (* 1000 (max 1 soonest)))))
+    (let-do [now (System.time)
+             lingering (Map.keys (ConnState.linger-start cs))
+             soonest sweep-interval]
+      (for [j 0 (Array.length &lingering)]
+        (let [rfd @(Array.unsafe-nth &lingering j)
+              due (- (linger-deadline (Map.get (ConnState.linger-start cs) &rfd)
+                                      (Map.get (ConnState.last-active cs) &rfd))
+                     now)]
+          (when (< due soonest) (set! soonest due))))
+      (unless (or (Array.empty? sse-routes) (< App.sse-tick-interval 1))
+        (let-do [keys (Map.keys (ConnState.sse-last-tick cs))]
+          (for [j 0 (Array.length &keys)]
+            (let [rfd @(Array.unsafe-nth &keys j)]
+              (unless (Map.contains? (ConnState.write-bufs cs) &rfd)
+                (let [due (- (+ (Map.get (ConnState.sse-last-tick cs) &rfd)
+                                App.sse-tick-interval)
+                             now)]
+                  (when (< due soonest) (set! soonest due))))))))
+      (* 1000 (max 1 soonest))))
 
   (hidden static-form?)
   (defndynamic static-form? [f] (and (list? f) (= 'static (car f))))
@@ -3541,6 +3616,7 @@ For multi-core scaling, see [`serve-with-workers`](#serve-with-workers).")
                                         {}
                                         {}
                                         []
+                                        {}
                                         {}
                                         {}
                                         {}

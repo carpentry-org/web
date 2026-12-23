@@ -35,6 +35,22 @@
   (let [st (web-request-status buf cursor)]
     (if (= @(Pair.a &st) 1) @(Pair.b &st) 0)))
 
+; What the gate makes of `raw` while a request may take up `limit` bytes.
+(defn status-within [limit raw]
+  (let-do [saved App.max-request-size]
+    (set! App.max-request-size limit)
+    (let-do [st (web-request-status &(String.to-bytes raw) 0)]
+      (set! App.max-request-size saved)
+      @(Pair.a &st))))
+
+; A request line of `line` bytes, then headers that end the head at `head` bytes.
+(defn head-of [line head]
+  (let [target (String.allocate (- line 14) \a)
+        value (String.allocate (- head (+ line 9)) \v)]
+    (fmt "GET /%s HTTP/1.1\r\nX: %s\r\n\r\n" &target &value)))
+
+(defn status-of [raw] @(Pair.a &(web-request-status &(String.to-bytes raw) 0)))
+
 ; `n` copies of U+00E4, so the byte length is twice the character count
 (defn wide-chars [n]
   (let-do [bs (the (Array Byte) [])]
@@ -2147,6 +2163,14 @@
       &(web-validate-request-line "GET / HTTP/1.1"))
     "validate rejects missing CRLF")
 
+  ; -- validate-request-line: too long --
+  (assert-equal test
+    414
+    (match (web-validate-request-line &(head-of 8193 9000))
+      (Maybe.Just r) @(Response.code &r)
+      (Maybe.Nothing) 0)
+    "a request line over App.max-header-line is answered with a 414")
+
   ; -- build-response returns 400 for malformed request --
   (assert-equal test
     400
@@ -2318,7 +2342,7 @@
     "a Transfer-Encoding not ending in chunked is malformed")
 
   (assert-equal test
-    0
+    -413
     (web-request-complete?
       &(String.to-bytes
         "POST / HTTP/1.1\r\nContent-Length: 99999999999999\r\n\r\nx"))
@@ -2409,7 +2433,7 @@
     "chunk data not followed by CRLF is malformed")
 
   (assert-equal test
-    0
+    -413
     (web-request-complete?
       &(String.to-bytes
         "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx\r\n0\r\n\r\n"))
@@ -2606,6 +2630,129 @@
       0)
     "a malformed request has no length")
 
+  ; -- request-status: size limits --
+  (assert-equal test
+    &(Pair.init 9000 9000)
+    &(let [raw (head-of 8000 9000)]
+      (Pair.init (String.length &raw) (request-length &(String.to-bytes &raw) 0)))
+    "head-of builds a complete head of the length asked for")
+
+  (assert-equal test
+    0
+    (status-within 100 "POST / HTTP/1.1\r\nContent-Length: 61\r\n\r\n")
+    "a Content-Length that ends exactly at the limit waits for its body")
+
+  (assert-equal test
+    -413
+    (status-within 100 "POST / HTTP/1.1\r\nContent-Length: 62\r\n\r\n")
+    "a Content-Length one byte over the limit is refused before the body")
+
+  (assert-equal test
+    -413
+    (status-within 200000000
+                   "POST / HTTP/1.1\r\nContent-Length: 1500000000\r\n\r\n")
+    "a ten-digit Content-Length is not cut to its first nine digits")
+
+  (assert-equal test
+    1
+    (status-within 43
+                   "POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\nhelloGET / HTTP/1.1\r\n\r\n")
+    "a pipelined next request does not count towards the limit")
+
+  (assert-equal test
+    -1
+    (status-within 100
+                   "POST / HTTP/1.1\r\nContent-Length: 500\r\nContent-Length: 6\r\n\r\n")
+    "malformed framing wins over the size refusal")
+
+  (assert-equal test
+    0
+    (status-within 100
+                   "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2f\r\n")
+    "a chunk that ends exactly at the limit waits for its data")
+
+  (assert-equal test
+    -413
+    (status-within 100
+                   "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n30\r\n")
+    "a chunk one byte over the limit is refused before its data")
+
+  (assert-equal test
+    -413
+    (status-within 500000000
+                   "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n100000000\r\n")
+    "a nine-digit chunk size is not cut to its first eight digits")
+
+  (assert-equal test
+    1
+    (status-within 58
+                   "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n")
+    "a chunked request of exactly the limit is served")
+
+  (assert-equal test
+    -413
+    (status-within 57
+                   "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n")
+    "a chunked request one byte over the limit is refused")
+
+  (assert-equal test
+    -413
+    (status-within 55
+                   "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-T: 1")
+    "an unfinished trailer section counts towards the limit")
+
+  (assert-equal test
+    1
+    (status-of &(head-of 100 65536))
+    "a head of exactly App.max-header-size is served")
+
+  (assert-equal test
+    -431
+    (status-of &(head-of 100 65537))
+    "a head one byte over App.max-header-size is refused")
+
+  (assert-equal test
+    &(Pair.init 0 -431)
+    &(let [raw (head-of 100 70000)]
+      (Pair.init (status-of &(String.prefix &raw 65535))
+                 (status-of &(String.prefix &raw 65536))))
+    "an unfinished head is refused once it has no room left to end in")
+
+  (assert-equal test
+    -431
+    (status-within 1000 &(head-of 100 1001))
+    "a lower App.max-request-size caps the head as well")
+
+  (assert-equal test
+    1
+    (status-of &(head-of 8192 9000))
+    "a request line of exactly App.max-header-line is served")
+
+  (assert-equal test
+    -414
+    (status-of &(head-of 8193 9000))
+    "a request line one byte over App.max-header-line is refused")
+
+  (assert-equal test
+    &(Pair.init 0 -414)
+    &(let [raw (head-of 9000 10000)]
+      (Pair.init (status-of &(String.prefix &raw 8193))
+                 (status-of &(String.prefix &raw 8194))))
+    "an unfinished request line is refused once it is too long")
+
+  ; -- refusal: the response for a refused request --
+  (assert-equal test
+    &[@"400 Bad Request"
+      @"413 Content Too Large"
+      @"414 URI Too Long"
+      @"431 Request Header Fields Too Large"]
+    &(Array.copy-map
+      &(fn [st]
+        (let [r (web-refusal @st)]
+          (fmt "%d %s" @(Response.code &r) (Response.message &r))))
+      &[-1 -413 -414 -431])
+    "each refusal has its own status and reason")
+
   ; -- wants-continue?: the 100 Continue gate (RFC 7231 §5.1.1) --
   (assert-true test
     (web-wants-continue?
@@ -2640,6 +2787,17 @@
     (web-wants-continue?
       &(String.to-bytes "POST / HTTP/1.1\r\nExpect: 100-continue\r\n"))
     "incomplete headers want no 100 yet")
+
+  ; -- linger-deadline: when a refused client that stays is dropped --
+  (assert-equal test
+    105
+    (App.linger-deadline 100 100)
+    "a silent lingering client is dropped after five seconds")
+
+  (assert-equal test
+    130
+    (App.linger-deadline 100 128)
+    "a lingering client that keeps sending is dropped after thirty")
 
   ; -- http-timeout-close?: the request lifecycle timeouts --
   (assert-false test
