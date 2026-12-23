@@ -2,11 +2,28 @@
 
 ## Unreleased
 
+### Added
+- `App.max-header-size` (default 64 KiB) limits the request line and headers of
+  a request. They used to be limited only by `App.max-request-size`.
+
 ### Fixed
 - **Pipelined requests are answered.** When one read brought in more than one
   request, only the first was answered, with the rest handed to its handler as
   body, and the client waited for the idle timeout. Each request now gets its
   own response, in order, on the same connection.
+- **A request that is too large gets an answer.** A request over
+  `App.max-request-size` had its connection closed without a response. It now
+  gets a `413`, before its body is read when its `Content-Length` or chunk size
+  is already too large, and instead of a `100 Continue`. Headers over
+  `App.max-header-size` get a `431`, and a request line over
+  `App.max-header-line` gets a `414` where it got a `400`.
+- **A client that is still sending can read the error.** After a `400`, `413`,
+  `414`, `426` or `431` the connection was closed at once, which could reset it
+  before the client had read the response. web now closes its side, discards
+  what the client still sends, and drops the connection when the client closes
+  it, after 5 seconds of silence, or after 30 seconds.
+- With an `App.max-request-size` over 100 MB, a `Content-Length` of ten or more
+  digits is no longer read as its first nine.
 
 ## [0.12.4]
 

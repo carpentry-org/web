@@ -193,4 +193,12 @@ python3 test/pipeline-smoke.py "$PORT" || fail "pipelining checks failed"
 check "server survived pipelining"
 [ "$(curl -sf --max-time 10 "$BASE/ok")" = "ok" ] || fail "server died on pipelined requests"
 
+# 19. a request over a size limit is answered, and a client that is still
+#     sending can read the answer
+check "size limits"
+python3 test/limits-smoke.py "$PORT" || fail "size limit checks failed"
+
+check "server survived the oversized requests"
+[ "$(curl -sf --max-time 10 "$BASE/ok")" = "ok" ] || fail "server died on an oversized request"
+
 echo "smoke: all checks passed"
