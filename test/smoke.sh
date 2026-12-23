@@ -140,7 +140,7 @@ curl -sf --max-time 10 -o "$WORK/png" "$BASE/png" || fail "binary file errored"
 cmp -s test/static-fixtures/img/red.png "$WORK/png" || fail "binary file was cut"
 
 check "directory"
-CODE=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$BASE/dir")
+CODE=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$BASE/dir" || true)
 [ "$CODE" = "404" ] || fail "sendfile of a directory not 404 (got: $CODE)"
 
 # a HEAD for a missing file has no body, so the next status line starts a line
