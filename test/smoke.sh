@@ -134,6 +134,26 @@ RH=$(curl -s --max-time 10 -D - -o "$WORK/multi" \
 echo "$RH" | grep -qi 'Content-Range: bytes 0-3/11' || fail "multi-range Content-Range"
 [ "$(cat "$WORK/multi")" = "root" ] || fail "multi-range body (got: $(cat "$WORK/multi"))"
 
+# a file with NUL bytes arrives whole, and a directory is a 404
+check "binary file"
+curl -sf --max-time 10 -o "$WORK/png" "$BASE/png" || fail "binary file errored"
+cmp -s test/static-fixtures/img/red.png "$WORK/png" || fail "binary file was cut"
+
+check "directory"
+CODE=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$BASE/dir" || true)
+[ "$CODE" = "404" ] || fail "sendfile of a directory not 404 (got: $CODE)"
+
+# a HEAD for a missing file has no body, so the next status line starts a line
+# (curl drops such a body silently)
+check "HEAD of a missing file"
+exec 3<> "/dev/tcp/127.0.0.1/$PORT"
+printf '%s /missing HTTP/1.1\r\nHost: x\r\nConnection: %s\r\n\r\n' \
+  HEAD keep-alive GET close >&3
+cat <&3 > "$WORK/head"
+exec 3>&-
+[ "$(grep -c '^HTTP/1.1 404 ' "$WORK/head")" = 2 ] \
+  || fail "HEAD of a missing file has a body"
+
 # 14. headers whose byte length exceeds their character count are answered,
 #     not aborted on
 WIDE=$(printf '\303\244\303\244\303\244\303\244\303\244')

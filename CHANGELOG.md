@@ -7,6 +7,16 @@
   a request. They used to be limited only by `App.max-request-size`.
 
 ### Fixed
+- **`Response.file` sends a binary file whole.** The file was cut at its first
+  NUL byte, which left 8 bytes of any PNG, all with the same `ETag`. A file
+  with a NUL byte now goes out like `Response.sendfile`, so its
+  `Response.body` is empty and its `ETag` comes from the modification time and
+  size.
+- **A directory is no longer an empty `200`.** `(static "dir")` answers a
+  subdirectory with its `index.html`, or with a `404` if it has none, and
+  `Response.sendfile` of a directory is a `404`.
+- **A `HEAD` for a missing file no longer breaks the connection.** The `404`
+  carried a body, which the client read as the start of the next response.
 - **Pipelined requests are answered.** When one read brought in more than one
   request, only the first was answered, with the rest handed to its handler as
   body, and the client waited for the idle timeout. Each request now gets its
