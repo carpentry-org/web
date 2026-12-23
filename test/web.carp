@@ -760,7 +760,7 @@
         &(Result.unsafe-from-success
           (Form.decode-multipart-request
             &(parse-req
-              "POST / HTTP/1.1\r\nContent-Type: multipart/form-data; Boundary=xyz\r\n\r\n--xyz\r\nContent-Disposition: form-data; name=\"msg\"\r\n\r\nhello\r\n--xyz--")))
+              "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; Boundary=xyz\r\n\r\n--xyz\r\nContent-Disposition: form-data; name=\"msg\"\r\n\r\nhello\r\n--xyz--")))
         0))
     "decode-multipart-request handles uppercase Boundary param")
 
@@ -769,19 +769,19 @@
     (Result.error?
       &(Form.decode-multipart-request
         &(parse-req
-          "POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{}")))
+          "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\r\n{}")))
     "decode-multipart-request fails for non-multipart content type")
 
   ; -- multipart? --
   (assert-true test
     (Form.multipart?
       &(parse-req
-        "POST / HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=abc\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=abc\r\n\r\n"))
     "multipart? detects multipart content type")
 
   (assert-false test
     (Form.multipart?
-      &(parse-req "POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"))
+      &(parse-req "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\r\n"))
     "multipart? false for non-multipart")
 
   (assert-false test
@@ -794,17 +794,17 @@
     &(Map.get
       &(Form.decode-request
         &(parse-req
-          "POST / HTTP/1.1\r\ncontent-type: application/x-www-form-urlencoded\r\n\r\nfoo=bar"))
+          "POST / HTTP/1.1\r\nHost: x\r\ncontent-type: application/x-www-form-urlencoded\r\n\r\nfoo=bar"))
       "foo")
     "decode-request reads a lowercase content-type header")
 
   (assert-false test
-    (web-keep-alive? &(parse-req "GET / HTTP/1.1\r\nconnection: close\r\n\r\n"))
+    (web-keep-alive? &(parse-req "GET / HTTP/1.1\r\nHost: x\r\nconnection: close\r\n\r\n"))
     "keep-alive? honors a lowercase connection: close")
 
   (assert-true test
     (web-keep-alive?
-      &(parse-req "GET / HTTP/1.1\r\nConnection: keep-alive\r\n\r\n"))
+      &(parse-req "GET / HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n"))
     "keep-alive? true for Connection: keep-alive")
 
   (assert-true test
@@ -813,30 +813,30 @@
 
   ; -- case-insensitive Connection option tokens (RFC 9110 §7.6.1) --
   (assert-false test
-    (web-keep-alive? &(parse-req "GET / HTTP/1.1\r\nConnection: CLOSE\r\n\r\n"))
+    (web-keep-alive? &(parse-req "GET / HTTP/1.1\r\nHost: x\r\nConnection: CLOSE\r\n\r\n"))
     "keep-alive? honors an uppercase close token")
 
   (assert-false test
-    (web-keep-alive? &(parse-req "GET / HTTP/1.1\r\nConnection: Close\r\n\r\n"))
+    (web-keep-alive? &(parse-req "GET / HTTP/1.1\r\nHost: x\r\nConnection: Close\r\n\r\n"))
     "keep-alive? honors a capitalized close token")
 
   (assert-false test
     (web-keep-alive?
-      &(parse-req "GET / HTTP/1.1\r\nConnection: close, TE\r\n\r\n"))
+      &(parse-req "GET / HTTP/1.1\r\nHost: x\r\nConnection: close, TE\r\n\r\n"))
     "keep-alive? honors close as the first of several options")
 
   (assert-false test
     (web-keep-alive?
-      &(parse-req "GET / HTTP/1.1\r\nConnection: TE, close\r\n\r\n"))
+      &(parse-req "GET / HTTP/1.1\r\nHost: x\r\nConnection: TE, close\r\n\r\n"))
     "keep-alive? honors close as the last of several options")
 
   (assert-true test
     (web-keep-alive?
-      &(parse-req "GET / HTTP/1.1\r\nConnection: Keep-Alive\r\n\r\n"))
+      &(parse-req "GET / HTTP/1.1\r\nHost: x\r\nConnection: Keep-Alive\r\n\r\n"))
     "keep-alive? true for a capitalized keep-alive token")
 
   (assert-true test
-    (web-keep-alive? &(parse-req "GET / HTTP/1.1\r\nConnection: TE\r\n\r\n"))
+    (web-keep-alive? &(parse-req "GET / HTTP/1.1\r\nHost: x\r\nConnection: TE\r\n\r\n"))
     "keep-alive? true for an unrecognised option")
 
   (assert-false test
@@ -847,62 +847,62 @@
   (assert-false test
     (web-keep-alive?
       &(parse-req
-        "GET / HTTP/1.1\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n"))
+        "GET / HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n"))
     "keep-alive? honors close on a later Connection line")
 
   (assert-false test
     (web-keep-alive?
       &(parse-req
-        "GET / HTTP/1.1\r\nConnection: close\r\nConnection: keep-alive\r\n\r\n"))
+        "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nConnection: keep-alive\r\n\r\n"))
     "keep-alive? honors close on an earlier Connection line")
 
   (assert-false test
     (web-keep-alive?
       &(parse-req
-        "GET / HTTP/1.1\r\nConnection: TE\r\nConnection: Keep-Alive, CLOSE\r\n\r\n"))
+        "GET / HTTP/1.1\r\nHost: x\r\nConnection: TE\r\nConnection: Keep-Alive, CLOSE\r\n\r\n"))
     "keep-alive? honors a close token in any of several Connection lines")
 
   (assert-true test
     (web-keep-alive?
       &(parse-req
-        "GET / HTTP/1.1\r\nConnection: TE\r\nConnection: keep-alive\r\n\r\n"))
+        "GET / HTTP/1.1\r\nHost: x\r\nConnection: TE\r\nConnection: keep-alive\r\n\r\n"))
     "keep-alive? true when no Connection line lists close")
 
   ; -- repeated Connection lines differing in field-name case (RFC 9110 §5.1) --
   (assert-false test
     (web-keep-alive?
       &(parse-req
-        "GET / HTTP/1.1\r\nConnection: close\r\nconnection: keep-alive\r\n\r\n"))
+        "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nconnection: keep-alive\r\n\r\n"))
     "keep-alive? honors close on a differently cased earlier Connection line")
 
   (assert-false test
     (web-keep-alive?
       &(parse-req
-        "GET / HTTP/1.1\r\nconnection: keep-alive\r\nConnection: close\r\n\r\n"))
+        "GET / HTTP/1.1\r\nHost: x\r\nconnection: keep-alive\r\nConnection: close\r\n\r\n"))
     "keep-alive? honors close on a differently cased later Connection line")
 
   (assert-false test
     (web-keep-alive?
       &(parse-req
-        "GET / HTTP/1.1\r\nCONNECTION: close\r\nConnection: keep-alive\r\n\r\n"))
+        "GET / HTTP/1.1\r\nHost: x\r\nCONNECTION: close\r\nConnection: keep-alive\r\n\r\n"))
     "keep-alive? honors close on an upper-case CONNECTION line")
 
   (assert-false test
     (web-keep-alive?
       &(parse-req
-        "GET / HTTP/1.1\r\nConnection: keep-alive\r\nCONNECTION: close\r\n\r\n"))
+        "GET / HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\nCONNECTION: close\r\n\r\n"))
     "keep-alive? honors a trailing upper-case CONNECTION: close")
 
   (assert-false test
     (web-keep-alive?
       &(parse-req
-        "GET / HTTP/1.1\r\nConnection: close\r\nconnection: keep-alive\r\nCONNECTION: TE\r\n\r\n"))
+        "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nconnection: keep-alive\r\nCONNECTION: TE\r\n\r\n"))
     "keep-alive? honors close among three case variants of Connection")
 
   (assert-true test
     (web-keep-alive?
       &(parse-req
-        "GET / HTTP/1.1\r\nConnection: TE\r\nconnection: keep-alive\r\n\r\n"))
+        "GET / HTTP/1.1\r\nHost: x\r\nConnection: TE\r\nconnection: keep-alive\r\n\r\n"))
     "keep-alive? true when no cased Connection variant lists close")
 
   ; -- decode-multipart-request --
@@ -913,7 +913,7 @@
         &(Result.unsafe-from-success
           (Form.decode-multipart-request
             &(parse-req
-              "POST / HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=xyz\r\n\r\n--xyz\r\nContent-Disposition: form-data; name=\"msg\"\r\n\r\nhello\r\n--xyz--")))
+              "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=xyz\r\n\r\n--xyz\r\nContent-Disposition: form-data; name=\"msg\"\r\n\r\nhello\r\n--xyz--")))
         0))
     "decode-multipart-request parses from request")
 
@@ -1244,7 +1244,7 @@
     @(Response.code
       &(static-resp
         &(fmt
-          "HEAD /static/index.html HTTP/1.1\r\nRange: %s\r\n\r\n"
+          "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: %s\r\n\r\n"
           &(wide-chars 5))))
     "a non-ASCII Range header serves the whole representation")
   (assert-equal test
@@ -1252,7 +1252,7 @@
     &(header-val
       &(static-resp
         &(fmt
-          "HEAD /static/index.html HTTP/1.1\r\nRange: %s\r\n\r\n"
+          "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: %s\r\n\r\n"
           &(wide-chars 5)))
       "Content-Length")
     "a non-ASCII Range header keeps the full Content-Length")
@@ -1262,7 +1262,7 @@
       &(Form.decode-request
         &(parse-req
           &(fmt
-            "POST / HTTP/1.1\r\nContent-Type: %s\r\nContent-Length: 3\r\n\r\na=1"
+            "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: %s\r\nContent-Length: 3\r\n\r\na=1"
             &(wide-chars 20)))))
     "a non-ASCII Content-Type decodes no urlencoded form")
   (assert-equal test
@@ -1270,7 +1270,7 @@
     (Form.multipart?
       &(parse-req
         &(fmt
-          "POST / HTTP/1.1\r\nContent-Type: %s\r\nContent-Length: 3\r\n\r\na=1"
+          "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: %s\r\nContent-Length: 3\r\n\r\na=1"
           &(wide-chars 20))))
     "a non-ASCII Content-Type is not multipart")
   (assert-equal test
@@ -1331,27 +1331,27 @@
     206
     @(Response.code
       &(static-resp
-        "HEAD /static/index.html HTTP/1.1\r\nRange: bytes=0-4\r\n\r\n"))
+        "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\n\r\n"))
     "HEAD range request returns 206")
   (assert-equal test
     "bytes 0-4/11"
     &(header-val
       &(static-resp
-        "HEAD /static/index.html HTTP/1.1\r\nRange: bytes=0-4\r\n\r\n")
+        "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\n\r\n")
       "Content-Range")
     "HEAD range request sets Content-Range")
   (assert-equal test
     "5"
     &(header-val
       &(static-resp
-        "HEAD /static/index.html HTTP/1.1\r\nRange: bytes=0-4\r\n\r\n")
+        "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\n\r\n")
       "Content-Length")
     "HEAD range request sets range-length Content-Length")
   (assert-true test
     (String.empty?
       (Response.body
         &(static-resp
-          "HEAD /static/index.html HTTP/1.1\r\nRange: bytes=0-4\r\n\r\n")))
+          "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\n\r\n")))
     "HEAD range request has no body")
 
   ; -- a Range whose If-Range names another version is ignored (RFC 9110 §13.1.5) --
@@ -1359,13 +1359,13 @@
     200
     @(Response.code
       &(static-resp
-        "HEAD /static/index.html HTTP/1.1\r\nRange: bytes=0-4\r\nIf-Range: \"changed\"\r\n\r\n"))
+        "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\nIf-Range: \"changed\"\r\n\r\n"))
     "an If-Range naming another ETag serves the whole file")
   (assert-false test
     (Map.contains?
       (Response.headers
         &(static-resp
-          "GET /static/index.html HTTP/1.1\r\nRange: bytes=0-4\r\nIf-Range: \"changed\"\r\n\r\n"))
+          "GET /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\nIf-Range: \"changed\"\r\n\r\n"))
       "X-Sendfile-Range")
     "an If-Range naming another ETag leaves a GET's range marker off")
   (assert-equal test
@@ -1373,9 +1373,9 @@
     @(Response.code
       &(static-resp
         &(fmt
-          "HEAD /static/index.html HTTP/1.1\r\nRange: bytes=0-4\r\nIf-Range: %s\r\n\r\n"
+          "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\nIf-Range: %s\r\n\r\n"
           &(header-val
-            &(static-resp "HEAD /static/index.html HTTP/1.1\r\n\r\n")
+            &(static-resp "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\n\r\n")
             "ETag"))))
     "an If-Range naming the current ETag serves the range")
   (assert-true test
@@ -1383,9 +1383,9 @@
       (Response.headers
         &(static-resp
           &(fmt
-            "GET /static/index.html HTTP/1.1\r\nRange: bytes=0-4\r\nIf-Range: %s\r\n\r\n"
+            "GET /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\nIf-Range: %s\r\n\r\n"
             &(header-val
-              &(static-resp "HEAD /static/index.html HTTP/1.1\r\n\r\n")
+              &(static-resp "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\n\r\n")
               "ETag"))))
       "X-Sendfile-Range")
     "an If-Range naming the current ETag arms a GET's range marker")
@@ -1394,9 +1394,9 @@
     @(Response.code
       &(static-resp
         &(fmt
-          "HEAD /static/index.html HTTP/1.1\r\nRange: bytes=0-4\r\nIf-Range: W/%s\r\n\r\n"
+          "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\nIf-Range: W/%s\r\n\r\n"
           &(header-val
-            &(static-resp "HEAD /static/index.html HTTP/1.1\r\n\r\n")
+            &(static-resp "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\n\r\n")
             "ETag"))))
     "a weak If-Range never matches, so the whole file is served")
   (assert-equal test
@@ -1404,28 +1404,28 @@
     @(Response.code
       &(static-resp
         &(fmt
-          "HEAD /static/index.html HTTP/1.1\r\nRange: bytes=0-4\r\nIf-Range: %s\r\n\r\n"
+          "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\nIf-Range: %s\r\n\r\n"
           &(header-val
-            &(static-resp "HEAD /static/index.html HTTP/1.1\r\n\r\n")
+            &(static-resp "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\n\r\n")
             "Last-Modified"))))
     "an If-Range naming the current Last-Modified serves the range")
   (assert-equal test
     200
     @(Response.code
       &(static-resp
-        "HEAD /static/index.html HTTP/1.1\r\nRange: bytes=0-4\r\nIf-Range: Sat, 01 Jan 2000 00:00:00 GMT\r\n\r\n"))
+        "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\nIf-Range: Sat, 01 Jan 2000 00:00:00 GMT\r\n\r\n"))
     "an If-Range naming another date serves the whole file")
   (assert-equal test
     200
     @(Response.code
       &(static-resp
-        "HEAD /static/index.html HTTP/1.1\r\nIf-Range: \"changed\"\r\n\r\n"))
+        "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nIf-Range: \"changed\"\r\n\r\n"))
     "an If-Range without a Range changes nothing")
   (assert-equal test
     200
     @(Response.code
       &(static-resp
-        "HEAD /static/index.html HTTP/1.1\r\nRange: bytes=0-4\r\nif-range: \"changed\"\r\n\r\n"))
+        "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\nif-range: \"changed\"\r\n\r\n"))
     "a lower-case if-range is read too")
 
   ; -- HEAD with an unsatisfiable range answers 416 --
@@ -1433,13 +1433,13 @@
     416
     @(Response.code
       &(static-resp
-        "HEAD /static/index.html HTTP/1.1\r\nRange: bytes=100-200\r\n\r\n"))
+        "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=100-200\r\n\r\n"))
     "HEAD unsatisfiable range returns 416")
   (assert-equal test
     "bytes */11"
     &(header-val
       &(static-resp
-        "HEAD /static/index.html HTTP/1.1\r\nRange: bytes=100-200\r\n\r\n")
+        "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=100-200\r\n\r\n")
       "Content-Range")
     "HEAD 416 sets Content-Range with the total size")
 
@@ -1447,12 +1447,12 @@
   (assert-equal test
     "bytes"
     &(header-val
-      &(static-resp "HEAD /static/index.html HTTP/1.1\r\n\r\n")
+      &(static-resp "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\n\r\n")
       "Accept-Ranges")
     "static HEAD advertises Accept-Ranges")
   (assert-equal test
     200
-    @(Response.code &(static-resp "HEAD /static/index.html HTTP/1.1\r\n\r\n"))
+    @(Response.code &(static-resp "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\n\r\n"))
     "static HEAD without a range stays 200")
 
   ; -- HEAD for a sendfile target that is not a file is a bodyless 404 --
@@ -1640,7 +1640,7 @@
   (assert-equal test
     404
     @(Response.code
-      &(static-resp "GET /static/nope.html HTTP/1.1\r\nIf-None-Match: *\r\n\r\n"))
+      &(static-resp "GET /static/nope.html HTTP/1.1\r\nHost: x\r\nIf-None-Match: *\r\n\r\n"))
     "* on a request that answers 404 leaves the 404 alone")
 
   ; -- every member of the list is compared, not just the first --
@@ -1891,20 +1891,20 @@
     304
     @(Response.code
       &(static-resp
-        "GET /static/index.html HTTP/1.1\r\nRange: bytes=0-1\r\nIf-Modified-Since: Fri, 31 Dec 2100 23:59:59 GMT\r\n\r\n"))
+        "GET /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-1\r\nIf-Modified-Since: Fri, 31 Dec 2100 23:59:59 GMT\r\n\r\n"))
     "a ranged conditional GET for a static file returns 304")
   (assert-false test
     (Map.contains?
       (Response.headers
         &(static-resp
-          "GET /static/index.html HTTP/1.1\r\nRange: bytes=0-1\r\nIf-Modified-Since: Fri, 31 Dec 2100 23:59:59 GMT\r\n\r\n"))
+          "GET /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-1\r\nIf-Modified-Since: Fri, 31 Dec 2100 23:59:59 GMT\r\n\r\n"))
       "X-Sendfile")
     "a 304 for a static file drops X-Sendfile")
   (assert-false test
     (Map.contains?
       (Response.headers
         &(static-resp
-          "GET /static/index.html HTTP/1.1\r\nRange: bytes=0-1\r\nIf-Modified-Since: Fri, 31 Dec 2100 23:59:59 GMT\r\n\r\n"))
+          "GET /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-1\r\nIf-Modified-Since: Fri, 31 Dec 2100 23:59:59 GMT\r\n\r\n"))
       "X-Sendfile-Range")
     "a 304 for a static file drops the X-Sendfile-Range marker")
 
@@ -2023,7 +2023,7 @@
   ; -- Last-Modified on a static file response --
   (assert-true test
     (Map.contains?
-      (Response.headers &(static-resp "GET /static/index.html HTTP/1.1\r\n\r\n"))
+      (Response.headers &(static-resp "GET /static/index.html HTTP/1.1\r\nHost: x\r\n\r\n"))
       "Last-Modified")
     "static file response carries Last-Modified")
 
@@ -2251,56 +2251,56 @@
     1
     (web-request-complete?
       &(String.to-bytes
-        "GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: k\r\nSec-WebSocket-Version: 13\r\n\r\n"))
+        "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nSec-WebSocket-Key: k\r\nSec-WebSocket-Version: 13\r\n\r\n"))
     "WebSocket upgrade request is complete")
 
   ; -- request-complete?: Content-Length --
   (assert-equal test
     1
     (web-request-complete?
-      &(String.to-bytes "POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n"))
+      &(String.to-bytes "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"))
     "Content-Length: 0 is complete")
 
   (assert-equal test
     0
     (web-request-complete?
-      &(String.to-bytes "POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\nab"))
+      &(String.to-bytes "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nab"))
     "a partial body needs more bytes")
 
   (assert-equal test
     1
     (web-request-complete?
-      &(String.to-bytes "POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\nabcde"))
+      &(String.to-bytes "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nabcde"))
     "an exact body is complete")
 
   (assert-equal test
     0
     (web-request-complete?
-      &(String.to-bytes "GET / HTTP/1.1\r\nContent-Length: 3\r\n\r\n"))
+      &(String.to-bytes "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\n"))
     "a GET that declares a body waits for it")
 
   (assert-equal test
     0
     (web-request-complete?
-      &(String.to-bytes "POST / HTTP/1.1\r\ncontent-length: 5\r\n\r\nab"))
+      &(String.to-bytes "POST / HTTP/1.1\r\nHost: x\r\ncontent-length: 5\r\n\r\nab"))
     "header names are matched case-insensitively")
 
   (assert-equal test
     1
     (web-request-complete?
-      &(String.to-bytes "POST / HTTP/1.1\r\nX-Content-Length: 99\r\n\r\n"))
+      &(String.to-bytes "POST / HTTP/1.1\r\nHost: x\r\nX-Content-Length: 99\r\n\r\n"))
     "a header merely ending in content-length is not Content-Length")
 
   (assert-equal test
     0
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nContent-Length: 20\r\n\r\nab\r\n\r\ncd"))
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 20\r\n\r\nab\r\n\r\ncd"))
     "a CRLFCRLF inside the body does not end the wait")
 
   (assert-true test
     (let [full (String.append
-            "POST /u HTTP/1.1\r\nContent-Length: 12\r\n\r\n"
+            "POST /u HTTP/1.1\r\nHost: x\r\nContent-Length: 12\r\n\r\n"
             "hello world!")]
       (and
         (= 0
@@ -2318,7 +2318,7 @@
   (assert-true test
     (let [full (String.append
             &(String.append
-              "POST / HTTP/1.1\r\nContent-Length: 5000\r\n\r\n"
+              "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5000\r\n\r\n"
               &(String.repeat 4056 "x"))
             &(String.repeat 944 "y"))]
       (and
@@ -2331,47 +2331,47 @@
   (assert-equal test
     -1
     (web-request-complete?
-      &(String.to-bytes "POST / HTTP/1.1\r\nContent-Length: abc\r\n\r\n"))
+      &(String.to-bytes "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n"))
     "a non-numeric Content-Length is malformed")
 
   (assert-equal test
     -1
     (web-request-complete?
-      &(String.to-bytes "POST / HTTP/1.1\r\nContent-Length: -5\r\n\r\n"))
+      &(String.to-bytes "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: -5\r\n\r\n"))
     "a negative Content-Length is malformed")
 
   (assert-equal test
     -1
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nabcde"))
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nabcde"))
     "a conflicting duplicate Content-Length is malformed")
 
   (assert-equal test
     1
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nabcde"))
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nabcde"))
     "an identical duplicate Content-Length is accepted")
 
   (assert-equal test
     -1
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\nabcde"))
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\nabcde"))
     "Content-Length together with Transfer-Encoding is malformed")
 
   (assert-equal test
     -1
     (web-request-complete?
-      &(String.to-bytes "POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n"))
+      &(String.to-bytes "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n"))
     "a Transfer-Encoding not ending in chunked is malformed")
 
   (assert-equal test
     -413
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nContent-Length: 99999999999999\r\n\r\nx"))
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999999\r\n\r\nx"))
     "an absurd Content-Length saturates instead of overflowing")
 
   ; -- request-complete?: chunked --
@@ -2379,97 +2379,97 @@
     0
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabcde\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabcde\r\n"))
     "a chunked body without its terminator needs more bytes")
 
   (assert-equal test
     1
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabcde\r\n0\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabcde\r\n0\r\n\r\n"))
     "a chunked body with its terminator is complete")
 
   (assert-equal test
     1
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"))
     "chunked as the final coding is honoured")
 
   (assert-equal test
     -1
     (web-request-complete?
-      &(String.to-bytes "POST / HTTP/1.1\r\nTransfer-Encoding: xchunked\r\n\r\n"))
+      &(String.to-bytes "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: xchunked\r\n\r\n"))
     "a coding merely ending in chunked is not chunked")
 
   (assert-equal test
     1
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabcde\r\n3\r\nxyz\r\n0\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabcde\r\n3\r\nxyz\r\n0\r\n\r\n"))
     "a chunked body of several chunks is complete")
 
   (assert-equal test
     0
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabc"))
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabc"))
     "a chunk whose data has not all arrived needs more bytes")
 
   (assert-equal test
     1
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nExpires: x\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nExpires: x\r\n\r\n"))
     "a chunked body with a trailer section is complete")
 
   (assert-equal test
     0
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nExpires: x\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nExpires: x\r\n"))
     "a trailer section without its blank line needs more bytes")
 
   (assert-equal test
     1
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0;n=v\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0;n=v\r\n\r\n"))
     "a chunk extension on the last chunk is skipped")
 
   (assert-equal test
     1
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n\r\n0\r\n\r\n0\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n\r\n0\r\n\r\n0\r\n\r\n"))
     "chunk data holding the terminator bytes does not end the wait early")
 
   (assert-equal test
     -1
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nabcde\r\n0\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nabcde\r\n0\r\n\r\n"))
     "a non-hexadecimal chunk size is malformed")
 
   (assert-equal test
     -1
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabcdeXX0\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabcdeXX0\r\n\r\n"))
     "chunk data not followed by CRLF is malformed")
 
   (assert-equal test
     -413
     (web-request-complete?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx\r\n0\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx\r\n0\r\n\r\n"))
     "an absurd chunk size saturates instead of overflowing")
 
   ; -- request-complete?: whitespace before a colon (RFC 7230 §3.2.4) --
   (assert-equal test
     -1
     (web-request-complete?
-      &(String.to-bytes "POST / HTTP/1.1\r\nContent-Length : 5\r\n\r\nabcde"))
+      &(String.to-bytes "POST / HTTP/1.1\r\nHost: x\r\nContent-Length : 5\r\n\r\nabcde"))
     "whitespace between a field name and its colon is malformed")
 
   (assert-equal test
@@ -2481,7 +2481,7 @@
   (assert-equal test
     1
     (web-request-complete?
-      &(String.to-bytes "GET / HTTP/1.1\r\nX-Note: a : b\r\n\r\n"))
+      &(String.to-bytes "GET / HTTP/1.1\r\nHost: x\r\nX-Note: a : b\r\n\r\n"))
     "a space before a colon inside a value is fine")
 
   ; -- request-complete?: resuming the chunk walk across reads --
@@ -2783,18 +2783,18 @@
   (assert-true test
     (web-wants-continue?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n"))
     "an HTTP/1.1 request with Expect: 100-continue wants a 100")
 
   (assert-true test
     (web-wants-continue?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nexpect: 100-Continue\r\nContent-Length: 5\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nexpect: 100-Continue\r\nContent-Length: 5\r\n\r\n"))
     "the Expect header and its value are matched case-insensitively")
 
   (assert-false test
     (web-wants-continue?
-      &(String.to-bytes "POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\n"))
+      &(String.to-bytes "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n"))
     "a request without Expect wants no 100")
 
   (assert-false test
@@ -2806,12 +2806,12 @@
   (assert-false test
     (web-wants-continue?
       &(String.to-bytes
-        "POST / HTTP/1.1\r\nExpect: 200-ok\r\nContent-Length: 5\r\n\r\n"))
+        "POST / HTTP/1.1\r\nHost: x\r\nExpect: 200-ok\r\nContent-Length: 5\r\n\r\n"))
     "an unknown expectation wants no 100")
 
   (assert-false test
     (web-wants-continue?
-      &(String.to-bytes "POST / HTTP/1.1\r\nExpect: 100-continue\r\n"))
+      &(String.to-bytes "POST / HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n"))
     "incomplete headers want no 100 yet")
 
   ; -- linger-deadline: when a refused client that stays is dropped --
@@ -3070,7 +3070,7 @@
       &(Request.cookies-map
         &(Result.unsafe-from-success
           (Request.parse
-            "GET / HTTP/1.1\r\nCookie: session=abc; lang=en\r\n\r\n")))
+            "GET / HTTP/1.1\r\nHost: x\r\nCookie: session=abc; lang=en\r\n\r\n")))
       "session")
     "cookies-map extracts session cookie")
 
@@ -3080,7 +3080,7 @@
       &(Request.cookies-map
         &(Result.unsafe-from-success
           (Request.parse
-            "GET / HTTP/1.1\r\nCookie: session=abc; lang=en\r\n\r\n")))
+            "GET / HTTP/1.1\r\nHost: x\r\nCookie: session=abc; lang=en\r\n\r\n")))
       "lang")
     "cookies-map extracts second cookie")
 
@@ -3099,7 +3099,7 @@
       (Request.cookie
         &(Result.unsafe-from-success
           (Request.parse
-            "GET / HTTP/1.1\r\nCookie: session=abc; lang=en\r\n\r\n"))
+            "GET / HTTP/1.1\r\nHost: x\r\nCookie: session=abc; lang=en\r\n\r\n"))
         "session"))
     "cookie extracts value by name")
 
@@ -3157,7 +3157,7 @@
     &(do
       (Cookie.set-secret @"test-secret")
       (let [signed-val (Cookie.sign "session123")
-            raw (fmt "GET / HTTP/1.1\r\nCookie: tok=%s\r\n\r\n" &signed-val)
+            raw (fmt "GET / HTTP/1.1\r\nHost: x\r\nCookie: tok=%s\r\n\r\n" &signed-val)
             req (Result.unsafe-from-success (Request.parse &raw))]
         (Maybe.unsafe-from (Request.signed-cookie &req "tok"))))
     "signed-cookie verifies and returns original value")
@@ -3303,7 +3303,7 @@
 
   (assert-equal test
     "42"
-    &(sse-last-id &(sse-match "GET /events HTTP/1.1\r\nlast-event-id: 42\r\n\r\n"
+    &(sse-last-id &(sse-match "GET /events HTTP/1.1\r\nHost: x\r\nlast-event-id: 42\r\n\r\n"
                               "/events"))
     "Last-Event-ID is read case-insensitively")
 
@@ -3353,7 +3353,7 @@
 
   (assert-false test
     (dispatch-keep-alive? &(dispatch &(dual-app)
-                                     "GET /hello HTTP/1.1\r\nConnection: close\r\n\r\n"))
+                                     "GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"))
     "Connection: close still disables keep-alive")
 
   (assert-equal test
