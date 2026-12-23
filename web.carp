@@ -3693,9 +3693,111 @@ For multi-core scaling, see [`serve-with-workers`](#serve-with-workers).")
               (Poll.close poll)
               (TcpListener.close listener)))))
 
+  (private kill)
+  (hidden kill)
+  (register kill (Fn [Int Int] Int) "kill")
+
+  (private getpid)
+  (hidden getpid)
+  (register getpid (Fn [] Int) "getpid")
+
+  (private exit-now)
+  (hidden exit-now)
+  (register exit-now (Fn [Int] ()) "_exit")
+
+  (private echild)
+  (hidden echild)
+  (register echild Int "ECHILD")
+
+  (private signaled?)
+  (hidden signaled?)
+  (register signaled? (Fn [Int] Bool) "WIFSIGNALED")
+
+  (private term-signal)
+  (hidden term-signal)
+  (register term-signal (Fn [Int] Int) "WTERMSIG")
+
+  (private signal-child)
+  (hidden signal-child)
+  (register signal-child Int "SIGCHLD")
+
+  (private default-action)
+  (hidden default-action)
+  (register default-action (Ptr ()) "SIG_DFL")
+
+  (private ignore-action)
+  (hidden ignore-action)
+  (register ignore-action (Ptr ()) "SIG_IGN")
+
+  (private set-action)
+  (hidden set-action)
+  (register set-action (Fn [Int (Ptr ())] (Ptr ())) "signal")
+
+  ; true if the app ignored SIGCHLD before the start, so its workers do too
+  (private children-ignored)
+  (hidden children-ignored)
+  (def children-ignored false)
+
+  (private parent-pid)
+  (hidden parent-pid)
+  (def parent-pid 0)
+
+  ; one slot per worker, 0 while it has none
+  (private worker-pids)
+  (hidden worker-pids)
+  (def worker-pids (the (Array Int) []))
+
+  (hidden worker-pid)
+  (defn worker-pid [slot] @(Array.unsafe-nth &worker-pids slot))
+
+  ; a signal handler, so only async-signal-safe calls; a new worker has it until
+  ; `serve` installs its own
+  (hidden stop-workers)
+  (defn stop-workers [-sig]
+    (if (= (getpid) parent-pid)
+      (do
+        (set! App.running false)
+        (for [i 0 (Array.length &worker-pids)]
+          (when (> (worker-pid i) 0)
+            (ignore (kill (worker-pid i) System.signal-term)))))
+      (exit-now 0)))
+
+  (hidden start-worker)
+  (defn start-worker [app before-hooks after-hooks host port slot]
+    (while-do (and App.running (= (worker-pid slot) 0))
+      ; the child would write what is still buffered a second time
+      (IO.Raw.fflush! (Pointer.from-long 0l))
+      (let [pid (System.fork)]
+        (cond
+          (= pid 0)
+            (do
+              (when children-ignored
+                (ignore (set-action signal-child ignore-action)))
+              (serve app before-hooks after-hooks host port)
+              (System.exit (if App.running 1 0)))
+          (< pid 0) (do (IO.errorln "fork() failed") (System.sleep-seconds 1))
+          (Array.aset! &worker-pids slot pid)))))
+
+  (hidden log-end)
+  (defn log-end [slot pid status]
+    (let [killed (signaled? status)
+          new-pid (worker-pid slot)
+          replaced (if (= new-pid 0) @"" (fmt ", replaced by pid %d" new-pid))]
+      (IO.errorln
+        &(fmt "Worker %d (pid %d) %s %d%s"
+              (+ slot 1)
+              pid
+              (if killed "was killed by signal" "exited with status")
+              (if killed (term-signal status) (System.get-exit-status status))
+              &replaced))))
+
   (doc serve-with-workers "starts `n` worker processes, each running its own
 event loop bound to `host`:`port`. The kernel distributes incoming
 connections across workers via SO_REUSEPORT (Linux 3.9+, most BSDs).
+
+A SIGTERM or SIGINT stops the workers, and the function returns once they have
+ended. A worker that exits or crashes is replaced, after a pause of a second if
+it lived less than one, and a line on stderr says how it ended.
 
 Falls back to single-process [`serve`](#serve) when `n` is 1 or less.
 
@@ -3713,27 +3815,52 @@ Or via [`defserver`](#defserver):
   (defn serve-with-workers [app before-hooks after-hooks host port n]
     (if (<= n 1)
       (serve app before-hooks after-hooks host port)
-      (let-do [spawned 0]
-        (for [i 0 n]
-          (let [pid (System.fork)]
-            (cond
-              (< pid 0) (IO.errorln "fork() failed")
-              (= pid 0)
-                (do
-                  (serve app before-hooks after-hooks host port)
-                  (System.exit 0))
+      (match (TcpListener.bind host port)
+        (Result.Error e) (IO.errorln &(fmt "Failed to bind: %s" &e))
+        (Result.Success listener)
+          (let-do [starts (Array.replicate n &(System.nanotime))
+                   second (Uint64.from-long 1000000000l)]
+            (TcpListener.close listener)
+            (set! App.running true)
+            (set! parent-pid (getpid))
+            (set! worker-pids (Array.replicate n &0))
+            ; if it is inherited as ignored, `wait` never returns a worker
+            (set! children-ignored
+                  (= (set-action signal-child default-action) ignore-action))
+            (System.signal System.signal-int stop-workers)
+            (System.signal System.signal-term stop-workers)
+            (for [i 0 n]
               (do
-                (IO.println &(fmt "Spawned worker %d (pid %d)" (+ i 1) pid))
-                (set! spawned (+ spawned 1))))))
-        (if (= spawned 0)
-          (IO.errorln "No workers spawned; exiting")
-          (do
-            (System.signal System.signal-int (fn [_] ()))
-            (System.signal System.signal-term (fn [_] ()))
-            (let [status 0]
-              (for [_ 0 spawned]
-                (ignore (System.wait (Pointer.address &status)))))
-            (IO.println &(fmt "All %d workers exited" spawned))))))))
+                (start-worker app before-hooks after-hooks host port i)
+                (Array.aset! &starts i (System.nanotime))
+                (when App.running
+                  (IO.println
+                    &(fmt "Spawned worker %d (pid %d)" (+ i 1) (worker-pid i))))))
+            (IO.Raw.fflush! IO.Raw.stdout)
+            (while-do (Array.any? &(fn [pid] (> @pid 0)) &worker-pids)
+              ; the signal may have come before the pid of a new worker was stored
+              (unless App.running (stop-workers System.signal-term))
+              (let-do [status 0
+                       pid (System.wait (Pointer.address &status))]
+                (match (Array.index-of &worker-pids &pid)
+                  (Maybe.Nothing)
+                    (when (and (= pid -1) (= System.errno echild))
+                      (for [i 0 n] (Array.aset! &worker-pids i 0)))
+                  (Maybe.Just slot)
+                    (let-do [lived (- (System.nanotime)
+                                      @(Array.unsafe-nth &starts slot))]
+                      (Array.aset! &worker-pids slot 0)
+                      (when-do App.running
+                        (when (< lived second) (System.sleep-seconds 1))
+                        (start-worker app
+                                      before-hooks
+                                      after-hooks
+                                      host
+                                      port
+                                      slot)
+                        (Array.aset! &starts slot (System.nanotime))
+                        (log-end slot pid status))))))
+            (IO.println &(fmt "All %d workers exited" n)))))))
 
 (doc StaticFile "provides static file serving with directory index support,
 path traversal prevention, and efficient transfer via sendfile(2).")
@@ -3999,7 +4126,8 @@ Each route is `(METHOD \"/path\" handler)` where METHOD is one of `GET`,
 `POST`, `PUT`, `DELETE`, or `PATCH`. Any other form in the body is
 evaluated as a setup expression before the server starts, in source order.
 
-Use `(workers N)` to fork N worker processes via SO_REUSEPORT.
+Use `(workers N)` to fork N worker processes via SO_REUSEPORT. A SIGTERM or
+SIGINT stops them all, and a worker that ends is replaced.
 Use `(cors origin)` or `(cors origin methods headers max-age)` to enable
 CORS with automatic preflight handling.")
 (defmacro defserver [host port :rest body]

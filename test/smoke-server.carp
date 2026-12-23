@@ -1,4 +1,5 @@
 ; minimal server for the end-to-end smoke test (test/smoke.sh)
+; with a port as its argument, it serves with three workers there
 (load "../web.carp")
 
 (Project.config "title" "smoke-server")
@@ -99,4 +100,10 @@
              (Array (Fn [&Request &(Map String String) Response] Response))
              [])]
     (set! App.sse-tick-interval 1)
-    (App.serve &app &bh &ah "127.0.0.1" 8437)))
+    (if (= (StaticArray.length &System.args) 1)
+      (App.serve &app &bh &ah "127.0.0.1" 8437)
+      (let-do [port (Int.from-string (StaticArray.unsafe-nth &System.args 1))]
+        ; lets a SIGFPE end the event loop of a worker
+        (System.signal System.signal-fpe (fn [_] ()))
+        (IO.println "with workers")
+        (App.serve-with-workers &app &bh &ah "127.0.0.1" (Maybe.from port 0) 3)))))

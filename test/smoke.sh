@@ -221,4 +221,9 @@ python3 test/limits-smoke.py "$PORT" || fail "size limit checks failed"
 check "server survived the oversized requests"
 [ "$(curl -sf --max-time 10 "$BASE/ok")" = "ok" ] || fail "server died on an oversized request"
 
+# 20. a server with workers stops on a signal to its parent, and replaces a
+#     worker that ends
+check "workers"
+python3 test/workers-smoke.py "$((PORT + 1))" || fail "worker checks failed"
+
 echo "smoke: all checks passed"
