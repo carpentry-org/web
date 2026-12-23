@@ -3725,9 +3725,18 @@ For multi-core scaling, see [`serve-with-workers`](#serve-with-workers).")
   (hidden default-action)
   (register default-action (Ptr ()) "SIG_DFL")
 
+  (private ignore-action)
+  (hidden ignore-action)
+  (register ignore-action (Ptr ()) "SIG_IGN")
+
   (private set-action)
   (hidden set-action)
-  (register set-action (Fn [Int (Ptr ())] ()) "signal")
+  (register set-action (Fn [Int (Ptr ())] (Ptr ())) "signal")
+
+  ; true if the app ignored SIGCHLD before the start, so its workers do too
+  (private children-ignored)
+  (hidden children-ignored)
+  (def children-ignored false)
 
   (private parent-pid)
   (hidden parent-pid)
@@ -3762,6 +3771,8 @@ For multi-core scaling, see [`serve-with-workers`](#serve-with-workers).")
         (cond
           (= pid 0)
             (do
+              (when children-ignored
+                (ignore (set-action signal-child ignore-action)))
               (serve app before-hooks after-hooks host port)
               (System.exit (if App.running 1 0)))
           (< pid 0) (do (IO.errorln "fork() failed") (System.sleep-seconds 1))
@@ -3814,7 +3825,8 @@ Or via [`defserver`](#defserver):
             (set! parent-pid (getpid))
             (set! worker-pids (Array.replicate n &0))
             ; if it is inherited as ignored, `wait` never returns a worker
-            (set-action signal-child default-action)
+            (set! children-ignored
+                  (= (set-action signal-child default-action) ignore-action))
             (System.signal System.signal-int stop-workers)
             (System.signal System.signal-term stop-workers)
             (for [i 0 n]

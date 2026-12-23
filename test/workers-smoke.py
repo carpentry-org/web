@@ -150,6 +150,27 @@ def crash_loop(server):
     server.stop()
 
 
+def all_killed_at_once(server):
+    # three pauses take 3 seconds in every try, a slow machine only in some
+    for count in range(WORKERS, 4 * WORKERS, WORKERS):
+        before = server.up()
+        time.sleep(1.1)  # old enough to be replaced without a pause
+        start = time.monotonic()
+        for pid in before:
+            os.kill(pid, signal.SIGKILL)
+        server.replacement(count)
+        if time.monotonic() - start < 2.5:
+            break
+    else:
+        raise Failure("always a pause for workers older than a second")
+    spawned = server.lines(server.out)
+    for line in server.lines(server.err)[:WORKERS]:
+        if line.replace("Worker", "Spawned worker").split(" was ")[0] not in spawned:
+            raise Failure("not the number it was spawned with: " + line)
+    server.up()
+    server.stop()
+
+
 def another_child_ends(server):
     before = server.up()
     wait_for("the other child", lambda: server.children("sleep"))
@@ -176,6 +197,7 @@ CASES = [
     ("a worker that ends by itself",
      replaced(signal.SIGFPE, "exited with status 1")),
     ("a new worker killed again and again", crash_loop),
+    ("all workers killed at once", all_killed_at_once),
     ("a child that isn't a worker", another_child_ends, START_ANOTHER_CHILD),
     ("a port that is taken", port_taken),
 ]

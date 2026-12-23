@@ -259,7 +259,8 @@ drain across multiple writable events without stalling other connections.
 
 `(workers 4)` serves with four processes, each with its own memory. SIGTERM or
 SIGINT to their parent stops them all, and a worker that ends is replaced.
-SIGKILL to the parent can't be caught and leaves the workers running.
+Any other signal that ends the parent, such as SIGHUP, SIGQUIT or SIGKILL,
+leaves the workers running, and they share the port with the next server.
 
 ## Testing
 
