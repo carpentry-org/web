@@ -81,6 +81,19 @@ UPC=$(curl -sf --max-time 30 -H 'Transfer-Encoding: chunked' \
 [ "$UPC" = "parts=1 len=5 sum=198" ] \
   || fail "chunked binary multipart upload (got: $UPC)"
 
+# a body that is not text reaches the handler whole, on a reused connection
+check "binary body"
+head -c 300000 /dev/urandom > "$WORK/blob"
+SHA=$(python3 -c 'import hashlib, sys
+print(hashlib.sha1(open(sys.argv[1], "rb").read()).hexdigest())' "$WORK/blob")
+GOT=$(curl -sf --max-time 30 -w ' %{num_connects} ' \
+    -T "$WORK/blob" "$BASE/sha1" \
+  --next -sf --max-time 30 -w ' %{num_connects} ' -H 'Transfer-Encoding: chunked' \
+    -T "$WORK/blob" "$BASE/sha1" \
+  --next -sf --max-time 10 -w ' %{num_connects}' "$BASE/ok") \
+  || fail "binary PUT errored"
+[ "$GOT" = "$SHA 1 $SHA 0 ok 0" ] || fail "binary body (got: $GOT, sent: $SHA)"
+
 # 6. normalization: the handler sees a plain body with a Content-Length
 check "normalization"
 META=$(curl -sf --max-time 10 -H 'Transfer-Encoding: chunked' \

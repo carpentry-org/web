@@ -49,7 +49,7 @@ register them as routes on an [`App`](./App.html), and start serving with
   (SSE \"/events\" clock))
 ```")
 
-(save-docs App Route WSRoute Response Form CORS ConnState
+(save-docs App Route WSRoute Request Response Form CORS ConnState
            WSEvent WebSocket WSFrame SSE SSEEvent SSEStream SSERoute
            SHA1 Base64)
 (quit)

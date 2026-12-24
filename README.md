@@ -173,6 +173,24 @@ carry a file. `Form.decode-multipart-request` returns `FormPart`s instead,
 whose bodies are `String`s and so end at their first NUL byte, which leaves a
 binary upload truncated or with no parts at all.
 
+### Binary bodies
+
+`Request.body` is a `String` and ends at its first NUL byte. When the body itself
+is a file, such as an image or a zip, `Request.body-bytes` returns all of it as
+an `(Array Byte)`:
+
+```clojure
+(defn put-image [req params]
+  (let [png (Request.body-bytes req)]
+    (Response.text (fmt "got %d bytes" (Array.length &png)))))
+
+(defserver "0.0.0.0" 3000
+  (PUT "/image" put-image))
+```
+
+Call it while the request is being served, in a handler or in a before- or
+after-hook.
+
 ### Chunked responses
 
 ```clojure
