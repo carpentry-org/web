@@ -11,6 +11,9 @@
   a second if it lived less than one. A line on stderr says how it ended.
 
 ### Fixed
+- **Without a secret, every signed cookie is refused.** If an app never set one,
+  or set an empty one, a client could sign any value itself, such as
+  `user=admin`. Such an app now reads its own signed cookies as missing, too.
 - **A signal to the parent stops a server with workers.** `docker stop` and
   `kill` reach only the parent, which ignored SIGTERM and SIGINT, so all
   processes went on. It now stops the workers and returns when they have ended.

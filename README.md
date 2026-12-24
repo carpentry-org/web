@@ -92,6 +92,25 @@ receive the params map, so hooks can annotate it for downstream use.
 control, use `Response.set-cookie` with a `Cookie` value from the `http`
 library.
 
+`Request.signed-cookie` returns only values that the app has signed with
+`Cookie.sign`:
+
+```clojure
+(defn login [req params]
+  (-> (Response.text @"logged in")
+      (Response.set-simple-cookie @"user" (Cookie.sign "alice"))))
+
+(defn whoami [req params]
+  (Response.text (Maybe.from (Request.signed-cookie req "user") @"nobody")))
+
+(defserver "0.0.0.0" 3000
+  (cookie-secret (Maybe.unsafe-from (IO.getenv "COOKIE_SECRET")))
+  (GET "/login" login)
+  (GET "/whoami" whoami))
+```
+
+Without a secret, or with an empty one, every signed cookie counts as invalid.
+
 ### Request logging
 
 ```clojure
