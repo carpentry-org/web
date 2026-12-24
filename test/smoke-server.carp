@@ -158,7 +158,9 @@
              [])]
     (set! App.sse-tick-interval 1)
     (if (= (StaticArray.length &System.args) 1)
-      (App.serve &app &bh &ah "127.0.0.1" 8437)
+      (do
+        (set! App.ws-ping-interval 1)
+        (App.serve &app &bh &ah "127.0.0.1" 8437))
       (do
         (set! App.stop-timeout (arg 3 App.stop-timeout))
         ; a signal with a handler, which only interrupts the event loop

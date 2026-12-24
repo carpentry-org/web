@@ -23,6 +23,7 @@ LIMIT = 8  # the default of App.stop-timeout
 SOON = 6.0  # well before that limit, also on a slow machine
 BIG = b"x" * 16000000
 OK = b"GET /ok HTTP/1.1\r\nHost: x\r\n\r\n"
+BUSY = OK.replace(b"/ok", b"/busy")  # takes a second
 UPGRADE = (
     b"GET /ws/bye HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
     b"Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
@@ -285,6 +286,43 @@ def idle(workers):
     return case
 
 
+def quiet_clients(start, limit=LIMIT):
+    server = start(limit=limit)
+    clients = [server.get(b"/ok") for _ in range(12)]
+    for client in clients:
+        client.answer(b"ok")
+    time.sleep(2.5)
+    return server, clients
+
+
+@three_tries
+def quiet_during_a_handler(start):
+    """What web has found quiet must not stay open while another handler runs."""
+    server, clients = quiet_clients(start)
+    # web looks at some of the others before it finds the request of the last one
+    busy = [clients.pop(i) for i in (11, 10, 5)]
+    for client, pause in zip(busy, (0.3, 0.9, 0.9)):
+        client.send(BUSY)
+        time.sleep(pause)
+        if client is busy[0]:
+            server.stop()
+            time.sleep(0.3)
+    still_open = []
+    for client in clients:
+        client.sock.setblocking(False)
+        try:
+            client.ends()  # closed before it asks, so it knows
+        except BlockingIOError:
+            client.sock.settimeout(TIMEOUT)
+            client.send(OK)
+            still_open.append(client)
+    for client in busy:
+        client.last_answer(b"done")
+    for client in still_open:
+        client.last_answer(b"ok")
+    server.ended()
+
+
 def event_stream(start):
     server = start()
     client = server.get(b"/bye")
@@ -345,6 +383,30 @@ def limit(workers, seconds):
         client.sock.close()
 
     return case
+
+
+def limit_requests_waiting(start):
+    """The limit is checked before each handler, not only after all of them."""
+    server, clients = quiet_clients(start, limit=1)
+    for client in clients:
+        client.send(BUSY)
+    time.sleep(1.5)  # so that one turn of the loop has all but the first
+    server.stop()
+    server.ended(says=["Connections cut at the stop: 12"])
+
+
+@three_tries
+def limit_requests_at_the_last_look(start):
+    """The same for requests that web finds when it wants to close."""
+    server, clients = quiet_clients(start, limit=1)
+    clients[0].send(BUSY)
+    time.sleep(0.2)
+    server.stop()
+    clients[1].send(BUSY)
+    time.sleep(1.2)  # until the handler of the second runs
+    for client in clients[2:]:
+        client.send(BUSY)
+    server.ended(says=["Connections cut at the stop: 12"])
 
 
 def second_signal(path, workers, sig=signal.SIGTERM):
@@ -413,6 +475,7 @@ CASES = [
     ("pipelined requests", pipelined),
     ("idle connections", idle(1)),
     ("idle connections, workers", idle(WORKERS)),
+    ("quiet connections while a handler runs", quiet_during_a_handler),
     ("an event stream", event_stream),
     ("a long event to a slow reader", long_event),
     ("a WebSocket", websocket(0)),
@@ -420,6 +483,8 @@ CASES = [
     ("a limit of 1 second", limit(1, 1)),
     ("a limit of 1 second, workers", limit(WORKERS, 1)),
     ("a limit of 0", limit(1, 0)),
+    ("a limit, requests waiting", limit_requests_waiting),
+    ("a limit, requests at the last look", limit_requests_at_the_last_look),
     ("a second SIGTERM", second_signal(b"/big", 1)),
     ("a second SIGINT, workers", second_signal(b"/big", WORKERS, signal.SIGINT)),
     ("a second signal, a handler never returns", second_signal(b"/hang", 1)),

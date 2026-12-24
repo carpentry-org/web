@@ -2998,6 +2998,7 @@ after API routes so it acts as a fallback.")
             (<= n 0) (queue-close cs fd)
             (do
               (Map.put! (ConnState.last-active cs) &fd &(System.time))
+              (Map.put! (ConnState.ws-ping-count cs) &fd &0)
               (let-do [buf (Map.value-ref! (ConnState.read-bufs cs)
                                            &fd
                                            &(fn [b] @b)
@@ -3072,9 +3073,6 @@ after API routes so it acts as a fallback.")
                                 ; ping -> pong
                                 (Array.push-back! (WebSocket.outbox &ws)
                                                   (WebSocket.encode-pong (WSFrame.payload &frame)))
-                                (= op 10)
-                                ; pong — reset server-initiated ping counter
-                                (Map.put! (ConnState.ws-ping-count cs) &fd &0)
                                 (= op 8)
                                 ; close
                                 (do
@@ -3569,13 +3567,15 @@ after API routes so it acts as a fallback.")
             (Maybe.Nothing)))))
 
   ; Handles `events` and the timeouts, then closes the connections that are done.
+  ; Events it skips because `go-on?` is false come again at the next wait.
   (hidden handle-events)
-  (defn handle-events [cs app before-hooks after-hooks poll events]
+  (defn handle-events [cs app before-hooks after-hooks poll events go-on?]
     (do
       (for [i 0 (Array.length events)]
         (let [e (Array.unsafe-nth events i)
               fd (PollEvent.fd e)]
           (cond
+            (not (~go-on?)) ()
             (PollEvent.writable e)
               (do
                 (handle-writable cs poll fd)
@@ -3686,16 +3686,24 @@ after API routes so it acts as a fallback.")
           (Maybe.Nothing) (set! end (System.nanotime))
           (Maybe.Just events)
             (do
-              (handle-events cs app before-hooks after-hooks poll &events)
-              (let [fds (Map.keys (ConnState.streams cs))]
-                (for [i 0 (Array.length &fds)]
-                  (wind-down cs
+              (handle-events cs
                              app
                              before-hooks
                              after-hooks
                              poll
-                             @(Array.unsafe-nth &fds i))))
-              (flush-closed cs (App.sse-routes app) poll)
+                             &events
+                             &(fn [] (< (System.nanotime) end)))
+              (let [fds (Map.keys (ConnState.streams cs))]
+                (for [i 0 (Array.length &fds)]
+                  (when-do (< (System.nanotime) end)
+                    (wind-down cs
+                               app
+                               before-hooks
+                               after-hooks
+                               poll
+                               @(Array.unsafe-nth &fds i))
+                    ; at once, because the next one may run a handler
+                    (flush-closed cs (App.sse-routes app) poll))))
               (set! ms 100))))))
 
   (hidden static-form?)
@@ -3838,7 +3846,8 @@ same kind ends the program at once.")
                                      before-hooks
                                      after-hooks
                                      &poll
-                                     &events))))
+                                     &events
+                                     &(fn [] App.running)))))
               (when (and ok (> App.stop-timeout 0))
                 (accept-waiting &cs &poll &listener))
               (ignore (Poll.remove &poll &listener))

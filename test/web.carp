@@ -132,6 +132,59 @@
     (CORS.configure origin)
     (cached-304 &ah)))
 
+; when a client that was last active at 0 is active after a part of a file went out
+(defn active-after-a-chunk [path]
+  (match (TcpListener.bind "127.0.0.1" 0)
+    (Result.Error _) 0
+    (Result.Success listener)
+      (let-do [active 0]
+        (match (TcpStream.connect "127.0.0.1" (TcpListener.local-port &listener))
+          (Result.Error _) ()
+          (Result.Success client)
+            (do
+              (match (TcpListener.accept &listener)
+                (Result.Error _) ()
+                (Result.Success conn)
+                  (match (Poll.create)
+                    (Result.Error _) ()
+                    (Result.Success poll)
+                      (match (web-open-file path)
+                        (Maybe.Nothing) ()
+                        (Maybe.Just file)
+                          (let-do [fd (TcpStream.poll-fd &conn)
+                                   cs (ConnState.init {fd conn}
+                                                      {}
+                                                      {fd []}
+                                                      {fd 0}
+                                                      {}
+                                                      {fd 0}
+                                                      {}
+                                                      {}
+                                                      {fd @(Pair.a &file)}
+                                                      {fd 0l}
+                                                      {fd @(Pair.b &file)}
+                                                      []
+                                                      {}
+                                                      {}
+                                                      {}
+                                                      {}
+                                                      {}
+                                                      {}
+                                                      {}
+                                                      {}
+                                                      {}
+                                                      {}
+                                                      {}
+                                                      {}
+                                                      {})]
+                            (App.handle-writable &cs &poll fd)
+                            (set! active
+                                  (Map.get (ConnState.last-active &cs) &fd))
+                            (Poll.close poll)))))
+              (TcpStream.close client)))
+        (TcpListener.close listener)
+        active)))
+
 (defn no-hooks []
   (the (Array (Fn [&Request &(Map String String) Response] Response)) []))
 
@@ -2960,6 +3013,10 @@
   (assert-false test
     (App.http-timeout-close? 0 1000 15 60 59 60)
     "a connection inside idle-timeout stays open")
+
+  (assert-true test
+    (> (active-after-a-chunk "web.carp") 0)
+    "a connection that is sending a file is active")
 
   ; -- StaticFile.exists? --
   (assert-true test

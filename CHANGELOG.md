@@ -30,9 +30,11 @@
   that interrupted its wait for connections did, such as the SIGCHLD of an app
   that handles it.
 - A file is no longer cut when a slow client takes longer than
-  `App.idle-timeout` to download it.
+  `App.idle-timeout` to download it. A client that reads only about 20 KB per
+  second still loses the end of a large one.
 - A WebSocket is pinged again after the server has replied on it. So a client
-  that is gone, or that never answers pings, is now closed.
+  that is gone or silent is now closed. All it sends counts as a sign of life,
+  not only a pong.
 
 ## [0.13.0]
 

@@ -116,6 +116,8 @@ class Conn:
 
     def expect_frame(self, label, opcode, payload=None, fin=True):
         got_fin, got_op, got_payload = self.read_frame()
+        while got_op == OP_PING != opcode:  # may come at any time
+            got_fin, got_op, got_payload = self.read_frame()
         want("%s opcode" % label, opcode, got_op)
         want("%s FIN" % label, fin, got_fin)
         if payload is not None:
@@ -253,6 +255,24 @@ def unmasked_frame(conn):
     conn.expect_eof("connection stayed open after an unmasked frame")
 
 
+def no_pongs(conn):
+    """Any data shows that a client is there, also a part of a message."""
+    expect_upgrade(conn, "/ws/echo")
+    conn.expect_frame("connect event", OP_TEXT, b"ready")
+    for i in range(4):  # App.ws-max-missed-pongs is 3
+        conn.expect_frame("ping %d" % (i + 1), OP_PING)
+        conn.send_frame(OP_CONT if i else OP_TEXT, b"carp"[i:i + 1], fin=i == 3)
+    conn.expect_frame("echo", OP_TEXT, b"carp")
+
+
+def silent_client(conn):
+    expect_upgrade(conn, "/ws/echo")
+    conn.expect_frame("connect event", OP_TEXT, b"ready")
+    for i in range(3):
+        conn.expect_frame("ping %d" % (i + 1), OP_PING)
+    conn.expect_eof("connection stayed open after three pings")
+
+
 signal.alarm(120)
 run("the client agrees with the RFC 6455 1.3 accept vector",
     lambda: want("accept vector",
@@ -264,6 +284,8 @@ check("subprotocol negotiation on /ws/proto", subprotocol)
 check("a bad Sec-WebSocket-Version is refused", bad_version)
 check("a keyless upgrade is refused", missing_key)
 check("an unmasked client frame fails the connection", unmasked_frame)
+check("a client that sends data but no pongs stays connected", no_pongs)
+check("a silent client is closed after three pings", silent_client)
 
 if failures:
     print("ws: %d check(s) failed" % len(failures))

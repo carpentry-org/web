@@ -307,6 +307,9 @@ way to end one with a handler that never returns, because the limit is checked
 between handlers. As the first process of a container, a server without workers
 needs `docker run --init` for that.
 
+A container can still lose the end of an answer that said `Connection: close`
+before the signal, because the server no longer waits until it has arrived.
+
 ## Testing
 
 ```
