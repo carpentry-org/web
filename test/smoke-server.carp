@@ -53,10 +53,22 @@
     (SSEEvent.Tick) ()
     (SSEEvent.Close) (SSEStream.send s "bye")))
 
+; short sleeps, because a signal ends the one it interrupts
+(defn busy [seconds] (for [i 0 (* seconds 10)] (System.sleep-micros 100000)))
+
+(def again true)
+
+; the message "again" stops the server, and `main` starts the next one
 (defn ws-bye [event -params ws]
   (match-ref event
     (WSEvent.Connect) (WebSocket.send ws "ready")
-    (WSEvent.Message msg) (WebSocket.send ws msg)
+    (WSEvent.Message msg)
+      (do
+        (cond
+          (= msg "busy") (busy 1)
+          (= msg "again") (do (set! again true) (set! App.running false))
+          ())
+        (WebSocket.send ws msg))
     (WSEvent.Binary data) (WebSocket.send-binary ws data)
     (WSEvent.Close) (WebSocket.send ws "bye")))
 
@@ -129,10 +141,9 @@
                               (Response.sendfile (StaticArray.unsafe-nth &System.args
                                                                          4))))
                    (App.GET @"/busy"
-                            (fn [r p]
-                              (do
-                                (for [i 0 10] (System.sleep-micros 100000))
-                                (Response.text @"done"))))
+                            (fn [r p] (do (busy 1) (Response.text @"done"))))
+                   (App.GET @"/busy-for-4"
+                            (fn [r p] (do (busy 4) (Response.text @"done"))))
                    (App.GET @"/hang"
                             (fn [r p]
                               (do
@@ -166,4 +177,6 @@
         ; a signal with a handler, which only interrupts the event loop
         (System.signal System.signal-fpe (fn [_] ()))
         (IO.println "with workers")
-        (App.serve-with-workers &app &bh &ah "127.0.0.1" (arg 1 0) (arg 2 3))))))
+        (while-do again
+          (set! again false)
+          (App.serve-with-workers &app &bh &ah "127.0.0.1" (arg 1 0) (arg 2 3)))))))

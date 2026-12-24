@@ -293,8 +293,11 @@ accepts no more connections and finishes what it has started:
   with code 1001. What a handler queues on `Close` is sent before the end.
 
 This takes at most `App.stop-timeout` seconds. Connections that are still open
-then are cut, and a line on stderr says how many. The default of 8 fits
-`docker stop`, which kills after 10, and 0 stops at once:
+then are cut, and a line on stderr says how many. The time counts from the
+signal, also while a handler runs, so requests that wait behind a handler that
+takes longer are cut. If the app sets `App.running`, the time counts from the
+return of the running handler. The default of 8 fits `docker stop`, which kills
+after 10, and 0 stops at once:
 
 ```clojure
 (defserver "0.0.0.0" 3000

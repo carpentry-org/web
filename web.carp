@@ -2626,6 +2626,26 @@ after API routes so it acts as a fallback.")
   (hidden linger-total)
   (def linger-total 30)
 
+  ; when the time of a stop is up, 0 until it starts
+  (private stop-end)
+  (hidden stop-end)
+  (def stop-end (Uint64.from-long 0l))
+
+  ; called by a signal handler: only async-signal-safe calls
+  (hidden start-limit)
+  (defn start-limit []
+    (when (= stop-end (Uint64.from-long 0l))
+      (set! stop-end
+            (+ (System.nanotime)
+               (*
+                 (Uint64.from-long (Long.from-int App.stop-timeout))
+                 (Uint64.from-long 1000000000l))))))
+
+  ; Whether handlers may still run; starts the limit of a stop without a signal.
+  (hidden time-left?)
+  (defn time-left? []
+    (or App.running (do (start-limit) (< (System.nanotime) stop-end))))
+
   (hidden queue-close)
   (defn queue-close [cs fd] (Array.push-back! (ConnState.to-close cs) fd))
 
@@ -3016,7 +3036,7 @@ after API routes so it acts as a fallback.")
                        closing (Map.contains? (ConnState.linger-start cs) &fd)
                        offset 0
                        should-close false]
-                (while-do (< offset (Array.length &buf))
+                (while-do (and (< offset (Array.length &buf)) (time-left?))
                   ; reject a frame whose declared length exceeds the cap before
                   ; buffering or decoding it — a 64-bit length would otherwise
                   ; overflow Int to a negative length and crash the decoder
@@ -3587,13 +3607,13 @@ after API routes so it acts as a fallback.")
       (sweep-idle cs (App.sse-routes app) poll)
       (flush-closed cs (App.sse-routes app) poll)))
 
-  ; Accepts what waits in the listener's queue, which holds 128 connections.
+  ; Accepts what waits in the listener's queue, which holds fewer than 256.
   (hidden accept-waiting)
   (defn accept-waiting [cs poll listener]
     (match (Poll.create)
       (Result.Error _) ()
       (Result.Success queue)
-        (let-do [left 128]
+        (let-do [left 256]
           (ignore (Poll.add-read &queue listener))
           (while (> left 0)
             (match (next-events &queue 0)
@@ -3676,14 +3696,11 @@ after API routes so it acts as a fallback.")
   ; Goes on without a listener until nothing is open or the time is up.
   (hidden finish)
   (defn finish [cs app before-hooks after-hooks poll]
-    (let-do [second (Uint64.from-long 1000000000l)
-             limit (Uint64.from-long (Long.from-int App.stop-timeout))
-             end (+ (System.nanotime) (* limit second))
-             ms 0]
-      (while (and (< (System.nanotime) end)
+    (let-do [ms 0]
+      (while (and (time-left?)
                   (not (Array.empty? &(Map.keys (ConnState.streams cs)))))
         (match (next-events poll ms)
-          (Maybe.Nothing) (set! end (System.nanotime))
+          (Maybe.Nothing) (break)
           (Maybe.Just events)
             (do
               (handle-events cs
@@ -3692,10 +3709,10 @@ after API routes so it acts as a fallback.")
                              after-hooks
                              poll
                              &events
-                             &(fn [] (< (System.nanotime) end)))
+                             &time-left?)
               (let [fds (Map.keys (ConnState.streams cs))]
                 (for [i 0 (Array.length &fds)]
-                  (when-do (< (System.nanotime) end)
+                  (when-do (time-left?)
                     (wind-down cs
                                app
                                before-hooks
@@ -3775,6 +3792,7 @@ after API routes so it acts as a fallback.")
   (hidden stop-serving)
   (defn stop-serving [sig]
     (do
+      (start-limit)
       (set! App.running false)
       ; a worker may get the signal of one stop twice
       (when (or (= parent-pid 0) (= parent-pid (getpid)))
@@ -3830,6 +3848,7 @@ same kind ends the program at once.")
                      ok true]
               (IO.println &(fmt "Listening on %s:%d" host port))
               (set! App.running true)
+              (set! stop-end (Uint64.from-long 0l))
               (System.signal System.signal-int stop-serving)
               (System.signal System.signal-term stop-serving)
               (ignore (Poll.add-read &poll &listener))

@@ -18,6 +18,7 @@ HOST = "127.0.0.1"
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8457
 BINARY = sys.argv[2] if len(sys.argv) > 2 else "./out/smoke-server"
 WORKERS = 3
+QUEUE = 129 if sys.platform == "linux" else 5  # on Linux, a full listen queue
 TIMEOUT = 15.0
 LIMIT = 8  # the default of App.stop-timeout
 SOON = 6.0  # well before that limit, also on a slow machine
@@ -118,8 +119,12 @@ class Server:
         return Client(self.port, OK.replace(b"/ok", path))
 
     def answers(self):
+        """Returns once the server has closed the connection, too."""
         try:
-            self.get(b"/ok").answer(b"ok")
+            client = self.get(b"/ok")
+            client.answer(b"ok")
+            client.sock.shutdown(socket.SHUT_WR)
+            client.ends()
             return True
         except OSError:
             return False
@@ -249,9 +254,9 @@ def new_connection(start):
 
 def waiting(start):
     server = start()
-    busy = server.get(b"/busy")
+    busy = server.get(b"/busy-for-4")
     time.sleep(0.2)
-    clients = [server.get(b"/ok") for _ in range(5)]
+    clients = [server.get(b"/ok") for _ in range(QUEUE)]
     server.stop()
     busy.last_answer(b"done")
     for client in clients:
@@ -352,7 +357,7 @@ def long_event(start):
 
 def websocket(quiet):
     def case(start):
-        server = start()
+        server = start(limit=5)  # the time before the stop doesn't count
         client = Client(server.port, UPGRADE)
         want("status", "http/1.1 101 switching protocols", client.head()[0])
         client.send(b"\x81\x82\0\0\0\0hi")
@@ -407,6 +412,52 @@ def limit_requests_at_the_last_look(start):
     for client in clients[2:]:
         client.send(BUSY)
     server.ended(says=["Connections cut at the stop: 12"])
+
+
+def limit_messages_waiting(start):
+    """The same for the messages of a WebSocket, which arrive all at once."""
+    server = start(limit=1)
+    client = Client(server.port, UPGRADE)
+    client.head()
+    client.send(b"\x81\x84\0\0\0\0busy" * 9)
+    time.sleep(0.5)
+    server.stop()
+    server.ended(says=["Connections cut at the stop: 1"])
+    want("Close after the limit", False, b"bye" in client.sock.recv(65536))
+    client.sock.close()
+
+
+def limit_from_the_signal(start):
+    """The handler that runs at the signal doesn't push the limit back."""
+    server = start(limit=5)
+    client = Client(server.port, OK[:20])
+    busy = server.get(b"/busy-for-4")
+    time.sleep(0.5)
+    server.stop()
+    busy.last_answer(b"done")
+    server.ended(3, says=["Connections cut at the stop: 1"])
+    client.sock.close()
+
+
+def stopped_by_the_app(start):
+    """The limit holds without a signal, and the next server has its own."""
+    server = start(limit=2)
+    reader = server.sending(b"/big")
+    client = Client(server.port, UPGRADE)
+    client.head()
+    client.send(b"\x81\x85\0\0\0\0again\x81\x82\0\0\0\0hi")
+    messages = b"\x81\x05ready\x81\x05again\x81\x02hi\x81\x03bye\x88\x02\x03\xe9"
+    want("messages", messages, client.take(len(messages)))
+    client.sock.close()
+    wait_for("the next server", server.answers)
+    client = Client(server.port, OK[:20])
+    time.sleep(0.2)
+    server.stop()
+    time.sleep(0.3)
+    client.send(OK[20:])
+    client.last_answer(b"ok")
+    server.ended(says=["Connections cut at the stop: 1"])
+    reader.sock.close()
 
 
 def second_signal(path, workers, sig=signal.SIGTERM):
@@ -485,6 +536,9 @@ CASES = [
     ("a limit of 0", limit(1, 0)),
     ("a limit, requests waiting", limit_requests_waiting),
     ("a limit, requests at the last look", limit_requests_at_the_last_look),
+    ("a limit, messages waiting", limit_messages_waiting),
+    ("a limit, a handler running", limit_from_the_signal),
+    ("a stop by the app, then a second server", stopped_by_the_app),
     ("a second SIGTERM", second_signal(b"/big", 1)),
     ("a second SIGINT, workers", second_signal(b"/big", WORKERS, signal.SIGINT)),
     ("a second signal, a handler never returns", second_signal(b"/hang", 1)),
