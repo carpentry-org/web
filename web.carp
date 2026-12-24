@@ -4001,17 +4001,20 @@ Pass an empty string to omit (the default).")
 (defmodule Cookie
   (def secret @"")
 
-  (doc set-secret "configures the secret key for cookie signing.")
+  (doc set-secret "configures the secret key for cookie signing. An empty string
+counts as no secret.")
   (defn set-secret [s] (set! secret s))
 
   (doc sign
-    "signs a cookie value using HMAC-SHA1, returning `value.hex-signature`.")
+    "signs a cookie value using HMAC-SHA1, returning `value.hex-signature`.
+Without a secret, [`verify`](#verify) refuses the result.")
   (defn sign [value]
     (let [sig (HMAC.sha1-hex &(String.to-bytes &secret) &(String.to-bytes value))]
       (fmt "%s.%s" value &sig)))
 
   (doc verify "verifies a signed cookie value produced by [`sign`](#sign).
-Returns the original value if valid, or `Nothing` if invalid.")
+Returns the original value if valid, or `Nothing` if invalid or if no secret is
+set.")
   (hidden constant-time-eq)
   (private constant-time-eq)
   (defn constant-time-eq [a b]
@@ -4028,7 +4031,7 @@ Returns the original value if valid, or `Nothing` if invalid.")
   (defn verify [signed]
     (let [len (String.length signed)]
       ; 40 hex chars + 1 dot + at least 1 char value = 42
-      (if (< len 42)
+      (if (or (< len 42) (String.empty? &secret))
         (the (Maybe String) (Maybe.Nothing))
         (let [dot-pos (- len 41)]
           (if (/= (String.char-at signed dot-pos) \.)

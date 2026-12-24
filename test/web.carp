@@ -3258,6 +3258,13 @@
         (Maybe.nothing? &(Cookie.verify &signed))))
     "verify rejects value signed with different secret")
 
+  (assert-true test
+    (do
+      (Cookie.set-secret @"")
+      (let [signed (Cookie.sign "hello")]
+        (Maybe.nothing? &(Cookie.verify &signed))))
+    "verify rejects value signed with empty secret")
+
   ; -- Request.signed-cookie --
   (assert-equal test
     "session123"
@@ -3268,6 +3275,16 @@
             req (Result.unsafe-from-success (Request.parse &raw))]
         (Maybe.unsafe-from (Request.signed-cookie &req "tok"))))
     "signed-cookie verifies and returns original value")
+
+  (assert-true test
+    (do
+      (Cookie.set-secret @"")
+      (let [raw (fmt
+              "GET / HTTP/1.1\r\nHost: x\r\nCookie: user=admin.%s\r\n\r\n"
+              &(HMAC.sha1-hex &[] &(String.to-bytes "admin")))
+            req (Result.unsafe-from-success (Request.parse &raw))]
+        (Maybe.nothing? &(Request.signed-cookie &req "user"))))
+    "signed-cookie rejects cookie signed with empty secret")
 
   ; -- Response.set-cookie-with-max-age --
   (assert-true test
