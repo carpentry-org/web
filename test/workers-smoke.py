@@ -48,7 +48,7 @@ def pgrep(*args):
 
 
 def end(pid, sig):
-    """Repeats `sig` until the process is gone: SIGFPE only ends a waiting worker."""
+    """Repeats `sig` until the process is gone."""
 
     def gone():
         try:
@@ -61,7 +61,7 @@ def end(pid, sig):
 
 class Server:
     def __init__(self, port, launcher):
-        self.url = "http://%s:%d/ok" % (HOST, port)
+        self.url = "http://%s:%d" % (HOST, port)
         self.out, self.err = tempfile.TemporaryFile(), tempfile.TemporaryFile()
         self.proc = subprocess.Popen(
             launcher + (BINARY, str(port)), stdin=subprocess.DEVNULL,
@@ -74,9 +74,9 @@ class Server:
     def children(self, name="smoke-server"):
         return pgrep("-P", str(self.pid), name)
 
-    def answers(self):
+    def answers(self, path="/ok"):
         try:
-            with urllib.request.urlopen(self.url, timeout=TIMEOUT) as response:
+            with urllib.request.urlopen(self.url + path, timeout=TIMEOUT) as response:
                 return response.read() == b"ok"
         except OSError:
             return False
@@ -126,11 +126,14 @@ def stops(sig, send):
 
 def replaced(sig, how):
     def run(server):
-        before = server.up()
-        victim = min(before)
-        end(victim, sig)
+        before = victims = server.up()
+        if sig:
+            victims = {min(before)}
+            end(min(before), sig)
+        else:
+            server.answers("/exit")
         old, reported, new = server.replacement(1)
-        if (old, reported) != (victim, how):
+        if old not in victims or reported != how:
             raise Failure("wrong message")
         if server.up() != before - {old} | {new}:
             raise Failure("%r became %r" % (before, server.children()))
@@ -195,7 +198,7 @@ CASES = [
     ("a killed worker, SIGCHLD ignored at the start",
      replaced(signal.SIGKILL, "was killed by signal 9"), IGNORE_SIGCHLD),
     ("a worker that ends by itself",
-     replaced(signal.SIGFPE, "exited with status 1")),
+     replaced(None, "exited with status 1")),
     ("a new worker killed again and again", crash_loop),
     ("all workers killed at once", all_killed_at_once),
     ("a child that isn't a worker", another_child_ends, START_ANOTHER_CHILD),
