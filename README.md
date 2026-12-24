@@ -299,6 +299,39 @@ SIGINT to their parent stops them all, and a worker that ends is replaced.
 Any other signal that ends the parent, such as SIGHUP, SIGQUIT or SIGKILL,
 leaves the workers running, and they share the port with the next server.
 
+### Stopping
+
+On SIGTERM or SIGINT, or once the app sets `App.running` to `false`, the server
+accepts no more connections and finishes what it has started:
+
+- A request that has begun to arrive is answered, and answers on their way are
+  sent to the end. New answers say `Connection: close`, and a connection without
+  a request is closed after a second of silence.
+- The handler of an event stream gets `SSEEvent.Close`, and the stream ends.
+- The handler of a WebSocket gets `WSEvent.Close`, and the client a Close frame
+  with code 1001. What a handler queues on `Close` is sent before the end.
+
+This takes at most `App.stop-timeout` seconds. Connections that are still open
+then are cut, and a line on stderr says how many. The time counts from the
+signal, also while a handler runs, so requests that wait behind a handler that
+takes longer are cut. If the app sets `App.running`, the time counts from the
+return of the running handler. The default of 8 fits `docker stop`, which kills
+after 10, and 0 stops at once:
+
+```clojure
+(defserver "0.0.0.0" 3000
+  (set! App.stop-timeout 25)
+  (GET "/" hello))
+```
+
+A second signal of the same kind ends the server without waiting. It is the only
+way to end one with a handler that never returns, because the limit is checked
+between handlers. As the first process of a container, a server without workers
+needs `docker run --init` for that.
+
+A container can still lose the end of an answer that said `Connection: close`
+before the signal, because the server no longer waits until it has arrived.
+
 ## Testing
 
 ```

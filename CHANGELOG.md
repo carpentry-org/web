@@ -5,8 +5,17 @@
 ### Added
 - `Request.body-bytes` returns the whole body of a request as an `(Array Byte)`,
   such as an uploaded image or zip. `Request.body` ends at its first NUL byte.
+- `App.stop-timeout` (default 8 seconds) limits how long a server that has to
+  stop goes on. `0` stops at once.
 
 ### Changed
+- **A server that has to stop finishes what it has started.** SIGTERM and SIGINT
+  used to drop every connection. Now requests that have begun are answered and
+  answers are sent to the end, so a stop can take up to `App.stop-timeout`. A
+  second signal of the same kind ends the server at once.
+- The handlers of event streams and WebSockets get `Close` when the server
+  stops, and what they queue then is still sent. The client of a WebSocket gets
+  a Close frame with code 1001.
 - A worker of `(workers N)` that exits or crashes is replaced, after a pause of
   a second if it lived less than one. A line on stderr says how it ended.
 
@@ -20,6 +29,15 @@
 - With `(workers N)`, a port that is taken is reported once instead of by every
   worker, and output that was buffered before the start is no longer repeated
   by the workers.
+- **Ctrl-Z and signals with a handler no longer end the server.** Any signal
+  that interrupted its wait for connections did, such as the SIGCHLD of an app
+  that handles it.
+- A file is no longer cut when a slow client takes longer than
+  `App.idle-timeout` to download it. A client that gets only about 30 KB per
+  second or less can still lose the end of a large one.
+- A WebSocket is pinged again after the server has replied on it. So a client
+  that is gone or silent is now closed. All it sends counts as a sign of life,
+  not only a pong.
 
 ## [0.13.0]
 

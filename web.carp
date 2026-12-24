@@ -783,7 +783,7 @@ Handlers receive one of these for each lifecycle event:
 - `Connect`: the connection was upgraded from HTTP
 - `(Message msg)`: a text message arrived
 - `(Binary data)`: a binary message arrived
-- `Close`: the peer requested a close")
+- `Close`: the peer requested a close, or the server stops")
 (deftype WSEvent
   Connect
   (Message [String])
@@ -1149,7 +1149,8 @@ responses. The `protocols` field lists the subprotocols that this route supports
 Handlers receive one of these for each lifecycle event:
 - `Connect`: the stream was opened
 - `Tick`: `App.sse-tick-interval` seconds passed since the last push
-- `Close`: the peer went away; anything queued in response is discarded")
+- `Close`: the peer went away, and anything queued in response is discarded, or
+  the server stops, and it is still sent")
 (deftype SSEEvent Connect Tick Close)
 
 (doc SSEStream "represents an open Server-Sent Events stream.
@@ -2614,11 +2615,8 @@ after API routes so it acts as a fallback.")
   (def ws-frag-ttl 30)
   (def ws-max-frag-size 1048576)
   (def sse-tick-interval 15)
+  (def stop-timeout 8)
   (def running true)
-
-  (private sweep-interval)
-  (hidden sweep-interval)
-  (def sweep-interval 30)
 
   (private linger-idle)
   (hidden linger-idle)
@@ -2627,6 +2625,26 @@ after API routes so it acts as a fallback.")
   (private linger-total)
   (hidden linger-total)
   (def linger-total 30)
+
+  ; when the time of a stop is up, 0 until it starts
+  (private stop-end)
+  (hidden stop-end)
+  (def stop-end (Uint64.from-long 0l))
+
+  ; called by a signal handler: only async-signal-safe calls
+  (hidden start-limit)
+  (defn start-limit []
+    (when (= stop-end (Uint64.from-long 0l))
+      (set! stop-end
+            (+ (System.nanotime)
+               (*
+                 (Uint64.from-long (Long.from-int App.stop-timeout))
+                 (Uint64.from-long 1000000000l))))))
+
+  ; Whether handlers may still run; starts the limit of a stop without a signal.
+  (hidden time-left?)
+  (defn time-left? []
+    (or App.running (do (start-limit) (< (System.nanotime) stop-end))))
 
   (hidden queue-close)
   (defn queue-close [cs fd] (Array.push-back! (ConnState.to-close cs) fd))
@@ -2643,8 +2661,9 @@ after API routes so it acts as a fallback.")
             (Map.put! (ConnState.read-start cs) &fd &0)
             (Map.put! (ConnState.chunk-cursor cs) &fd &0)
             (ignore (Poll.modify poll fd poll-read)))
-        (Map.contains? (ConnState.linger-start cs) &fd)
+        (or (not App.running) (Map.contains? (ConnState.linger-start cs) &fd))
           (do
+            (Map.put! (ConnState.linger-start cs) &fd &(System.time))
             (Map.update-value! (ConnState.streams cs)
                                &fd
                                &(fn [s] (TcpStream.shutdown-write s)))
@@ -2660,9 +2679,7 @@ after API routes so it acts as a fallback.")
       (Map.put! (ConnState.write-positions cs) &fd &0)
       (Map.put! (ConnState.keep-alives cs) &fd &false)
       (Map.put! (ConnState.linger-start cs) &fd &(System.time))
-      (Map.update-value! (ConnState.read-bufs cs)
-                         &fd
-                         &(fn [b] (TcpStream.clear-buf b)))
+      (Map.put! (ConnState.last-active cs) &fd &(System.time))
       (let [n0 (Map.value-ref! (ConnState.write-bufs cs)
                                &fd
                                &(fn [b]
@@ -2734,24 +2751,38 @@ after API routes so it acts as a fallback.")
                                             ka
                                             -1l)))))))
 
+  (hidden sse-flatten-outbox)
+  (defn sse-flatten-outbox [s wbuf]
+    (for [i 0 (Array.length (SSEStream.outbox s))]
+      (let [chunk (String.to-bytes (Array.unsafe-nth (SSEStream.outbox s) i))]
+        (for [j 0 (Array.length &chunk)]
+          (Array.push-back! wbuf @(Array.unsafe-nth &chunk j))))))
+
+  ; Passes `event` to the handler of an event stream; returns what it queues.
+  (hidden sse-notify)
+  (defn sse-notify [cs sse-routes fd event]
+    (let-do [params (Map.value-ref! (ConnState.sse-params cs)
+                                    &fd
+                                    &(fn [p] @p)
+                                    (the (Map String String) {}))
+             last-id (Map.value-ref! (ConnState.sse-last-id cs)
+                                     &fd
+                                     &(fn [i] @i)
+                                     (the (Maybe String) (Maybe.Nothing)))
+             s (SSEStream.init fd last-id [])
+             wbuf (the (Array Byte) [])]
+      (~(SSERoute.handler
+        (Array.unsafe-nth sse-routes (Map.get (ConnState.sse-route-idx cs) &fd))) event
+                                                                                  &params
+                                                                                  &s)
+      (sse-flatten-outbox &s &wbuf)
+      wbuf))
+
   (hidden conn-cleanup)
   (defn conn-cleanup [cs sse-routes poll fd]
     (do
       (when-do (Map.contains? (ConnState.sse-route-idx cs) &fd)
-        (let [params (Map.value-ref! (ConnState.sse-params cs)
-                                     &fd
-                                     &(fn [p] @p)
-                                     (the (Map String String) {}))
-              last-id (Map.value-ref! (ConnState.sse-last-id cs)
-                                      &fd
-                                      &(fn [i] @i)
-                                      (the (Maybe String) (Maybe.Nothing)))
-              s (SSEStream.init fd last-id [])]
-          (~(SSERoute.handler (Array.unsafe-nth sse-routes
-                                                (Map.get (ConnState.sse-route-idx cs)
-                                                         &fd))) &(SSEEvent.Close)
-                                                                &params
-                                                                &s))
+        (ignore (sse-notify cs sse-routes fd &(SSEEvent.Close)))
         (Map.remove! (ConnState.sse-route-idx cs) &fd)
         (Map.remove! (ConnState.sse-params cs) &fd)
         (Map.remove! (ConnState.sse-last-id cs) &fd)
@@ -2836,6 +2867,8 @@ after API routes so it acts as a fallback.")
                                (Result.Success k) k
                                (Result.Error _) -1)]
                       (Map.put! (ConnState.sf-offsets cs) &fd &sf-off)
+                      (when (> sn 0)
+                        (Map.put! (ConnState.last-active cs) &fd &(System.time)))
                       (cond
                         (< sn 0) (queue-close cs fd)
                         (>= sf-off sf-sz) (conn-done-sendfile cs poll fd)
@@ -2849,23 +2882,19 @@ after API routes so it acts as a fallback.")
         (for [j 0 (Array.length frame)]
           (Array.push-back! wbuf @(Array.unsafe-nth frame j))))))
 
-  (hidden sse-flatten-outbox)
-  (defn sse-flatten-outbox [s wbuf]
-    (for [i 0 (Array.length (SSEStream.outbox s))]
-      (let [chunk (String.to-bytes (Array.unsafe-nth (SSEStream.outbox s) i))]
-        (for [j 0 (Array.length &chunk)]
-          (Array.push-back! wbuf @(Array.unsafe-nth &chunk j))))))
-
   ; The head deliberately carries no Content-Length: the body is the stream.
   (hidden sse-response-head)
-  (def sse-response-head @"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n")
+  (defn sse-response-head []
+    (fmt
+      "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: %s\r\n\r\n"
+      (if App.running "keep-alive" "close")))
 
   (hidden sse-keep-alive-chunk)
   (def sse-keep-alive-chunk @":\n\n")
 
   (hidden handle-sse-open)
   (defn handle-sse-open [cs sse-routes poll fd stream route-idx last-id params]
-    (let-do [wbuf (String.to-bytes &sse-response-head)
+    (let-do [wbuf (String.to-bytes &(sse-response-head))
              s (SSEStream.init fd @last-id [])]
       (~(SSERoute.handler (Array.unsafe-nth sse-routes route-idx)) &(SSEEvent.Connect)
                                                                    params
@@ -2989,6 +3018,7 @@ after API routes so it acts as a fallback.")
             (<= n 0) (queue-close cs fd)
             (do
               (Map.put! (ConnState.last-active cs) &fd &(System.time))
+              (Map.put! (ConnState.ws-ping-count cs) &fd &0)
               (let-do [buf (Map.value-ref! (ConnState.read-bufs cs)
                                            &fd
                                            &(fn [b] @b)
@@ -3003,9 +3033,10 @@ after API routes so it acts as a fallback.")
                                              &(fn [p] @p)
                                              (the (Maybe String) (Maybe.Nothing)))
                        ws (WebSocket.init fd proto [])
+                       closing (Map.contains? (ConnState.linger-start cs) &fd)
                        offset 0
                        should-close false]
-                (while-do (< offset (Array.length &buf))
+                (while-do (and (< offset (Array.length &buf)) (time-left?))
                   ; reject a frame whose declared length exceeds the cap before
                   ; buffering or decoding it — a 64-bit length would otherwise
                   ; overflow Int to a negative length and crash the decoder
@@ -3025,6 +3056,11 @@ after API routes so it acts as a fallback.")
                             plen (Array.length (WSFrame.payload &frame))
                             is-control (>= op 8)]
                         (cond
+                          ; our Close is out, so only the client's still matters
+                          closing
+                          (do
+                            (when (= op 8) (set! should-close true))
+                            (set! offset (+ offset consumed)))
                           ; RFC 6455 §5.2: RSV bits MUST be 0 (no extensions negotiated)
                           (> @(WSFrame.rsv &frame) 0)
                           (do
@@ -3057,9 +3093,6 @@ after API routes so it acts as a fallback.")
                                 ; ping -> pong
                                 (Array.push-back! (WebSocket.outbox &ws)
                                                   (WebSocket.encode-pong (WSFrame.payload &frame)))
-                                (= op 10)
-                                ; pong — reset server-initiated ping counter
-                                (Map.put! (ConnState.ws-ping-count cs) &fd &0)
                                 (= op 8)
                                 ; close
                                 (do
@@ -3227,7 +3260,7 @@ after API routes so it acts as a fallback.")
                     (Map.put! (ConnState.read-bufs cs) &fd &remaining)))
                 ; Drain outbox
                 (let [outbox-len (Array.length (WebSocket.outbox &ws))]
-                  (if (> outbox-len 0)
+                  (if (and (> outbox-len 0) (not closing))
                     (let-do [wbuf (the (Array Byte) [])]
                       (ws-flatten-outbox &ws &wbuf)
                       (Map.put! (ConnState.write-bufs cs) &fd &wbuf)
@@ -3251,7 +3284,7 @@ after API routes so it acts as a fallback.")
                             (do
                               (Map.put! (ConnState.write-positions cs) &fd &n0)
                               (ignore (Poll.modify poll fd poll-write)))
-                          (when should-close (queue-close cs fd)))))
+                          (conn-done-writing cs poll fd))))
                     (when should-close (queue-close cs fd))))))))))
 
   ; Whether `fd` is HTTP, has no response in flight and holds request bytes.
@@ -3261,6 +3294,7 @@ after API routes so it acts as a fallback.")
       (Map.contains? (ConnState.write-bufs cs) &fd) false
       (Map.contains? (ConnState.ws-route-idx cs) &fd) false
       (Map.contains? (ConnState.sse-route-idx cs) &fd) false
+      (Map.contains? (ConnState.linger-start cs) &fd) false
       (Array.contains? (ConnState.to-close cs) &fd) false
       (Map.value-ref! (ConnState.read-bufs cs)
                       &fd
@@ -3362,8 +3396,9 @@ after API routes so it acts as a fallback.")
                                      ri
                                      &last-id
                                      &ps)
-                  (WebDispatch.Respond resp ka)
-                    (let-do [wbuf (setup-sendfile cs fd resp ka)]
+                  (WebDispatch.Respond resp keep)
+                    (let-do [ka (and keep App.running)
+                             wbuf (setup-sendfile cs fd resp ka)]
                       (Map.put! (ConnState.write-bufs cs) &fd &wbuf)
                       (Map.put! (ConnState.write-positions cs) &fd &0)
                       (Map.put! (ConnState.keep-alives cs) &fd &ka)
@@ -3456,7 +3491,9 @@ after API routes so it acts as a fallback.")
         (let [rfd @(Array.unsafe-nth &keys j)
               ts (Map.get (ConnState.last-active cs) &rfd)
               idle (- now ts)
-              is-ws (Map.contains? (ConnState.ws-route-idx cs) &rfd)]
+              is-ws (and
+                (Map.contains? (ConnState.ws-route-idx cs) &rfd)
+                (not (Map.contains? (ConnState.linger-start cs) &rfd)))]
           (cond
             is-ws
             ; WebSocket: ping/pong dead client detection
@@ -3498,29 +3535,13 @@ after API routes so it acts as a fallback.")
                     (queue-close cs rfd)))))
             (Map.contains? (ConnState.sse-route-idx cs) &rfd)
             ; Server-Sent Events: timed push, and exempt from the HTTP timeouts
-            (when (and (> App.sse-tick-interval 0)
+            (when (and (and App.running (> App.sse-tick-interval 0))
                        (and (not (Map.contains? (ConnState.write-bufs cs) &rfd))
                             (not (Array.contains? (ConnState.to-close cs)
                                                   &rfd))))
               (let [last-tick (Map.get (ConnState.sse-last-tick cs) &rfd)]
                 (when-do (>= (- now last-tick) App.sse-tick-interval)
-                  (let-do [params (Map.value-ref! (ConnState.sse-params cs)
-                                                  &rfd
-                                                  &(fn [p] @p)
-                                                  (the (Map String String) {}))
-                           last-id (Map.value-ref! (ConnState.sse-last-id cs)
-                                                   &rfd
-                                                   &(fn [i] @i)
-                                                   (the (Maybe String)
-                                                        (Maybe.Nothing)))
-                           s (SSEStream.init rfd last-id [])
-                           wbuf (the (Array Byte) [])]
-                    (~(SSERoute.handler (Array.unsafe-nth sse-routes
-                                                          (Map.get (ConnState.sse-route-idx cs)
-                                                                   &rfd))) &(SSEEvent.Tick)
-                                                                           &params
-                                                                           &s)
-                    (sse-flatten-outbox &s &wbuf)
+                  (let-do [wbuf (sse-notify cs sse-routes rfd &(SSEEvent.Tick))]
                     (when (Array.empty? &wbuf)
                       (set! wbuf (String.to-bytes &sse-keep-alive-chunk)))
                     (Map.put! (ConnState.sse-last-tick cs) &rfd &now)
@@ -3545,40 +3566,162 @@ after API routes so it acts as a fallback.")
 
   (hidden flush-closed)
   (defn flush-closed [cs sse-routes poll]
-    (for [j 0 (Array.length (ConnState.to-close cs))]
-      (conn-cleanup cs
-                    sse-routes
-                    poll
-                    @(Array.unsafe-nth (ConnState.to-close cs) j))))
+    (do
+      (for [j 0 (Array.length (ConnState.to-close cs))]
+        (conn-cleanup cs
+                      sse-routes
+                      poll
+                      @(Array.unsafe-nth (ConnState.to-close cs) j)))
+      (ConnState.set-to-close! cs [])))
 
-  (private poll-timeout-ms)
-  (hidden poll-timeout-ms)
-  (doc poll-timeout-ms "milliseconds `Poll.wait` may block: the sweep interval,
-or the time until the earliest SSE tick or linger deadline comes due, whichever
-is sooner.
+  ; The events of the next `ms`, none after a signal, `Nothing` if waiting fails.
+  (hidden next-events)
+  (defn next-events [poll ms]
+    (match (the (Result (Array PollEvent) String) (Poll.wait poll ms))
+      (Result.Success events) (Maybe.Just events)
+      (Result.Error e)
+        (if (= System.errno System.EINTR)
+          (Maybe.Just [])
+          (do
+            (IO.errorln &(fmt "Waiting for connections failed: %s" &e))
+            (Maybe.Nothing)))))
 
-Streams with a pending write are ignored, since their fd already wakes the
-loop on writability and [`sweep-idle`](#sweep-idle) skips their tick anyway.")
-  (defn poll-timeout-ms [cs sse-routes]
-    (let-do [now (System.time)
-             lingering (Map.keys (ConnState.linger-start cs))
-             soonest sweep-interval]
-      (for [j 0 (Array.length &lingering)]
-        (let [rfd @(Array.unsafe-nth &lingering j)
-              due (- (linger-deadline (Map.get (ConnState.linger-start cs) &rfd)
-                                      (Map.get (ConnState.last-active cs) &rfd))
-                     now)]
-          (when (< due soonest) (set! soonest due))))
-      (unless (or (Array.empty? sse-routes) (< App.sse-tick-interval 1))
-        (let-do [keys (Map.keys (ConnState.sse-last-tick cs))]
-          (for [j 0 (Array.length &keys)]
-            (let [rfd @(Array.unsafe-nth &keys j)]
-              (unless (Map.contains? (ConnState.write-bufs cs) &rfd)
-                (let [due (- (+ (Map.get (ConnState.sse-last-tick cs) &rfd)
-                                App.sse-tick-interval)
-                             now)]
-                  (when (< due soonest) (set! soonest due))))))))
-      (* 1000 (max 1 soonest))))
+  ; Handles `events` and the timeouts, then closes the connections that are done.
+  ; Events it skips because `go-on?` is false come again at the next wait.
+  (hidden handle-events)
+  (defn handle-events [cs app before-hooks after-hooks poll events go-on?]
+    (do
+      (for [i 0 (Array.length events)]
+        (let [e (Array.unsafe-nth events i)
+              fd (PollEvent.fd e)]
+          (cond
+            (not (~go-on?)) ()
+            (PollEvent.writable e)
+              (do
+                (handle-writable cs poll fd)
+                (when (buffered-request? cs fd)
+                  (serve-buffered cs app before-hooks after-hooks poll fd)))
+            (PollEvent.readable e)
+              (handle-readable cs app before-hooks after-hooks poll fd)
+            ())))
+      (sweep-idle cs (App.sse-routes app) poll)
+      (flush-closed cs (App.sse-routes app) poll)))
+
+  ; Accepts what waits in the listener's queue, which holds fewer than 256.
+  (hidden accept-waiting)
+  (defn accept-waiting [cs poll listener]
+    (match (Poll.create)
+      (Result.Error _) ()
+      (Result.Success queue)
+        (let-do [left 256]
+          (ignore (Poll.add-read &queue listener))
+          (while (> left 0)
+            (match (next-events &queue 0)
+              (Maybe.Nothing) (set! left 0)
+              (Maybe.Just events)
+                (if (Array.empty? &events)
+                  (set! left 0)
+                  (do (handle-accept cs poll listener) (set! left (dec left))))))
+          (Poll.close queue))))
+
+  (hidden close-ws)
+  (defn close-ws [cs ws-routes poll fd stream]
+    (let-do [params (Map.value-ref! (ConnState.ws-params cs)
+                                    &fd
+                                    &(fn [p] @p)
+                                    (the (Map String String) {}))
+             proto (Map.value-ref! (ConnState.ws-protocol cs)
+                                   &fd
+                                   &(fn [p] @p)
+                                   (the (Maybe String) (Maybe.Nothing)))
+             ws (WebSocket.init fd proto [])
+             wbuf (the (Array Byte) [])]
+      (~(WSRoute.handler
+        (Array.unsafe-nth ws-routes (Map.get (ConnState.ws-route-idx cs) &fd))) &(WSEvent.Close)
+                                                                                &params
+                                                                                &ws)
+      (Array.push-back! (WebSocket.outbox &ws)
+                        (WebSocket.encode-close-with-code 1001))
+      (ws-flatten-outbox &ws &wbuf)
+      (send-final cs poll fd stream wbuf)))
+
+  ; Whether an HTTP connection without a request was last active a second ago.
+  (hidden quiet?)
+  (defn quiet? [cs fd]
+    (and
+      (= (Map.get (ConnState.read-start cs) &fd) 0)
+      (> (- (System.time) (Map.get (ConnState.last-active cs) &fd)) 1)))
+
+  (system-include "sys/ioctl.h")
+
+  (private ioctl)
+  (hidden ioctl)
+  (register ioctl (Fn [Int Int (Ptr Int)] Int) "ioctl")
+
+  (private output-queue)
+  (hidden output-queue)
+  (register output-queue Int "TIOCOUTQ")
+
+  ; Whether the kernel has data that hasn't reached the client; Linux only.
+  (hidden undelivered?)
+  (defn undelivered? [fd]
+    (let-do [n 0] (ignore (ioctl fd output-queue (Pointer.address &n))) (> n 0)))
+
+  ; Ends a connection of a server that stops, unless it is still sending.
+  (hidden wind-down)
+  (defn wind-down [cs app before-hooks after-hooks poll fd]
+    (match (Map.get-maybe (ConnState.streams cs) &fd)
+      (Maybe.Nothing) ()
+      (Maybe.Just stream)
+        (cond
+          (Map.contains? (ConnState.write-bufs cs) &fd) ()
+          (Map.contains? (ConnState.ws-route-idx cs) &fd)
+            (unless (Map.contains? (ConnState.linger-start cs) &fd)
+              (close-ws cs (App.ws-routes app) poll fd &stream))
+          (Map.contains? (ConnState.sse-route-idx cs) &fd)
+            (let-do [wbuf (sse-notify cs
+                                      (App.sse-routes app)
+                                      fd
+                                      &(SSEEvent.Close))]
+              (Map.remove! (ConnState.sse-route-idx cs) &fd)
+              (send-final cs poll fd &stream wbuf))
+          (not (quiet? cs fd)) ()
+          (undelivered? fd)
+            (Map.put! (ConnState.last-active cs) &fd &(System.time))
+          (do
+            ; its next request may have arrived in this turn
+            (handle-readable cs app before-hooks after-hooks poll fd)
+            (when (quiet? cs fd) (queue-close cs fd))))))
+
+  ; Goes on without a listener until nothing is open or the time is up.
+  (hidden finish)
+  (defn finish [cs app before-hooks after-hooks poll]
+    (let-do [ms 0]
+      (while (and (time-left?)
+                  (not (Array.empty? &(Map.keys (ConnState.streams cs)))))
+        (match (next-events poll ms)
+          (Maybe.Nothing) (break)
+          (Maybe.Just events)
+            (do
+              (handle-events cs
+                             app
+                             before-hooks
+                             after-hooks
+                             poll
+                             &events
+                             &time-left?)
+              (let [fds (Map.keys (ConnState.streams cs))]
+                (for [i 0 (Array.length &fds)]
+                  (when-do (time-left?)
+                    (wind-down cs
+                               app
+                               before-hooks
+                               after-hooks
+                               poll
+                               @(Array.unsafe-nth &fds i))
+                    ; at once, because the next one may run a handler
+                    (flush-closed cs (App.sse-routes app) poll))))
+              (set! ms 100))))))
 
   (hidden static-form?)
   (defndynamic static-form? [f] (and (list? f) (= 'static (car f))))
@@ -3629,6 +3772,32 @@ loop on writability and [`sweep-idle`](#sweep-idle) skips their tick anyway.")
         (list 'App.WSP (list 'copy (cadr r)) (caddr r) (car (cdr (cdr (cdr r)))))
       (list (Symbol.prefix 'App (car r)) (list 'copy (cadr r)) (caddr r))))
 
+  (private getpid)
+  (hidden getpid)
+  (register getpid (Fn [] Int) "getpid")
+
+  (private default-action)
+  (hidden default-action)
+  (register default-action (Ptr ()) "SIG_DFL")
+
+  (private set-action)
+  (hidden set-action)
+  (register set-action (Fn [Int (Ptr ())] (Ptr ())) "signal")
+
+  (private parent-pid)
+  (hidden parent-pid)
+  (def parent-pid 0)
+
+  ; a signal handler: only async-signal-safe calls
+  (hidden stop-serving)
+  (defn stop-serving [sig]
+    (do
+      (start-limit)
+      (set! App.running false)
+      ; a worker may get the signal of one stop twice
+      (when (or (= parent-pid 0) (= parent-pid (getpid)))
+        (ignore (set-action sig default-action)))))
+
   (doc serve "starts the web server on `host`:`port`.
 
 Uses kqueue/epoll for concurrent connection handling with HTTP keep-alive.
@@ -3636,7 +3805,13 @@ Sockets are non-blocking, reads accumulate into a per-connection buffer,
 and writes drain across writable events.
 
 The loop is single-threaded, so peak throughput is bounded by one core.
-For multi-core scaling, see [`serve-with-workers`](#serve-with-workers).")
+For multi-core scaling, see [`serve-with-workers`](#serve-with-workers).
+
+A SIGTERM, a SIGINT or an app that sets `App.running` to false stops the server.
+It then accepts no more connections, finishes the requests that have begun, ends
+event streams and WebSockets, and returns once all connections are closed. What
+is still open after `App.stop-timeout` seconds is cut. A second signal of the
+same kind ends the program at once.")
   (defn serve [app before-hooks after-hooks host port]
     (match (TcpListener.bind host port)
       (Result.Error e) (IO.errorln &(fmt "Failed to bind: %s" &e))
@@ -3670,57 +3845,44 @@ For multi-core scaling, see [`serve-with-workers`](#serve-with-workers).")
                                         {}
                                         {}
                                         {})
-                     poll-timeout (* 1000 sweep-interval)]
+                     ok true]
               (IO.println &(fmt "Listening on %s:%d" host port))
               (set! App.running true)
-              (System.signal System.signal-int (fn [_] (set! App.running false)))
-              (System.signal System.signal-term
-                             (fn [_] (set! App.running false)))
+              (set! stop-end (Uint64.from-long 0l))
+              (System.signal System.signal-int stop-serving)
+              (System.signal System.signal-term stop-serving)
               (ignore (Poll.add-read &poll &listener))
-              (while App.running
-                (match (the (Result (Array PollEvent) String)
-                            (Poll.wait &poll poll-timeout))
-                  (Result.Error _) (break)
-                  (Result.Success events)
+              (while (and ok App.running)
+                (match (next-events &poll 1000)
+                  (Maybe.Nothing) (set! ok false)
+                  (Maybe.Just events)
                     (do
-                      (ConnState.set-to-close! &cs [])
-                      (for [i 0 (Array.length &events)]
-                        (let [e (Array.unsafe-nth &events i)
-                              fd (PollEvent.fd e)]
-                          (cond
-                            (= fd lfd) (handle-accept &cs &poll &listener)
-                            (PollEvent.writable e)
-                              (do
-                                (handle-writable &cs &poll fd)
-                                (when (buffered-request? &cs fd)
-                                  (serve-buffered &cs
-                                                  app
-                                                  before-hooks
-                                                  after-hooks
-                                                  &poll
-                                                  fd)))
-                            (PollEvent.readable e)
-                              (handle-readable &cs
-                                               app
-                                               before-hooks
-                                               after-hooks
-                                               &poll
-                                               fd)
-                            ())))
-                      (sweep-idle &cs (App.sse-routes app) &poll)
-                      (flush-closed &cs (App.sse-routes app) &poll)
-                      (set! poll-timeout
-                            (poll-timeout-ms &cs (App.sse-routes app))))))
-              (Poll.close poll)
-              (TcpListener.close listener)))))
+                      (when (Array.any? &(fn [e] (= (PollEvent.fd e) lfd))
+                                        &events)
+                        (handle-accept &cs &poll &listener))
+                      (handle-events &cs
+                                     app
+                                     before-hooks
+                                     after-hooks
+                                     &poll
+                                     &events
+                                     &(fn [] App.running)))))
+              (when (and ok (> App.stop-timeout 0))
+                (accept-waiting &cs &poll &listener))
+              (ignore (Poll.remove &poll &listener))
+              (TcpListener.close listener)
+              (when ok (finish &cs app before-hooks after-hooks &poll))
+              (let-do [open (Map.keys (ConnState.streams &cs))]
+                (unless (Array.empty? &open)
+                  (IO.errorln
+                    &(fmt "Connections cut at the stop: %d" (Array.length &open))))
+                (ConnState.set-to-close! &cs open)
+                (flush-closed &cs (App.sse-routes app) &poll))
+              (Poll.close poll)))))
 
   (private kill)
   (hidden kill)
   (register kill (Fn [Int Int] Int) "kill")
-
-  (private getpid)
-  (hidden getpid)
-  (register getpid (Fn [] Int) "getpid")
 
   (private exit-now)
   (hidden exit-now)
@@ -3742,26 +3904,14 @@ For multi-core scaling, see [`serve-with-workers`](#serve-with-workers).")
   (hidden signal-child)
   (register signal-child Int "SIGCHLD")
 
-  (private default-action)
-  (hidden default-action)
-  (register default-action (Ptr ()) "SIG_DFL")
-
   (private ignore-action)
   (hidden ignore-action)
   (register ignore-action (Ptr ()) "SIG_IGN")
-
-  (private set-action)
-  (hidden set-action)
-  (register set-action (Fn [Int (Ptr ())] (Ptr ())) "signal")
 
   ; true if the app ignored SIGCHLD before the start, so its workers do too
   (private children-ignored)
   (hidden children-ignored)
   (def children-ignored false)
-
-  (private parent-pid)
-  (hidden parent-pid)
-  (def parent-pid 0)
 
   ; one slot per worker, 0 while it has none
   (private worker-pids)
@@ -3771,17 +3921,32 @@ For multi-core scaling, see [`serve-with-workers`](#serve-with-workers).")
   (hidden worker-pid)
   (defn worker-pid [slot] @(Array.unsafe-nth &worker-pids slot))
 
-  ; a signal handler, so only async-signal-safe calls; a new worker has it until
-  ; `serve` installs its own
-  (hidden stop-workers)
-  (defn stop-workers [-sig]
+  (private signal-kill)
+  (hidden signal-kill)
+  (register signal-kill Int "SIGKILL")
+
+  (private stop-signal)
+  (hidden stop-signal)
+  (def stop-signal System.signal-term)
+
+  ; called by signal handlers: only async-signal-safe calls
+  (hidden signal-workers)
+  (defn signal-workers []
     (if (= (getpid) parent-pid)
-      (do
-        (set! App.running false)
-        (for [i 0 (Array.length &worker-pids)]
-          (when (> (worker-pid i) 0)
-            (ignore (kill (worker-pid i) System.signal-term)))))
+      (for [i 0 (Array.length &worker-pids)]
+        (when (> (worker-pid i) 0) (ignore (kill (worker-pid i) stop-signal))))
+      ; a new worker has its parent's handler until `serve` sets its own
       (exit-now 0)))
+
+  (hidden kill-workers)
+  (defn kill-workers [-sig] (do (set! stop-signal signal-kill) (signal-workers)))
+
+  (hidden stop-workers)
+  (defn stop-workers [sig]
+    (do
+      (set! App.running false)
+      (System.signal sig kill-workers)
+      (signal-workers)))
 
   (hidden start-worker)
   (defn start-worker [app before-hooks after-hooks host port slot]
@@ -3816,8 +3981,9 @@ For multi-core scaling, see [`serve-with-workers`](#serve-with-workers).")
 event loop bound to `host`:`port`. The kernel distributes incoming
 connections across workers via SO_REUSEPORT (Linux 3.9+, most BSDs).
 
-A SIGTERM or SIGINT stops the workers, and the function returns once they have
-ended. A worker that exits or crashes is replaced, after a pause of a second if
+A SIGTERM or SIGINT stops the workers as it stops [`serve`](#serve), and the
+function returns once they have ended. A second signal of the same kind kills
+them. A worker that exits or crashes is replaced, after a pause of a second if
 it lived less than one, and a line on stderr says how it ended.
 
 Falls back to single-process [`serve`](#serve) when `n` is 1 or less.
@@ -3843,6 +4009,7 @@ Or via [`defserver`](#defserver):
                    second (Uint64.from-long 1000000000l)]
             (TcpListener.close listener)
             (set! App.running true)
+            (set! stop-signal System.signal-term)
             (set! parent-pid (getpid))
             (set! worker-pids (Array.replicate n &0))
             ; if it is inherited as ignored, `wait` never returns a worker
@@ -3860,7 +4027,7 @@ Or via [`defserver`](#defserver):
             (IO.Raw.fflush! IO.Raw.stdout)
             (while-do (Array.any? &(fn [pid] (> @pid 0)) &worker-pids)
               ; the signal may have come before the pid of a new worker was stored
-              (unless App.running (stop-workers System.signal-term))
+              (unless App.running (signal-workers))
               (let-do [status 0
                        pid (System.wait (Pointer.address &status))]
                 (match (Array.index-of &worker-pids &pid)
@@ -4150,8 +4317,11 @@ Each route is `(METHOD \"/path\" handler)` where METHOD is one of `GET`,
 `POST`, `PUT`, `DELETE`, or `PATCH`. Any other form in the body is
 evaluated as a setup expression before the server starts, in source order.
 
-Use `(workers N)` to fork N worker processes via SO_REUSEPORT. A SIGTERM or
-SIGINT stops them all, and a worker that ends is replaced.
+A SIGTERM or SIGINT stops the server once the requests that have begun are
+answered, after `App.stop-timeout` seconds at the latest.
+
+Use `(workers N)` to fork N worker processes via SO_REUSEPORT. A signal stops
+them all, and a worker that ends is replaced.
 Use `(cors origin)` or `(cors origin methods headers max-age)` to enable
 CORS with automatic preflight handling.")
 (defmacro defserver [host port :rest body]

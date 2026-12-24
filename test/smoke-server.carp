@@ -1,5 +1,5 @@
 ; minimal server for the end-to-end smoke test (test/smoke.sh)
-; with a port as its argument, it serves with three workers there
+; arguments: PORT [WORKERS (3) [STOP-TIMEOUT [FILE for /file]]]
 (load "../web.carp")
 
 (Project.config "title" "smoke-server")
@@ -39,6 +39,45 @@
     (WSEvent.Message msg) (WebSocket.send ws msg)
     (WSEvent.Binary data) (WebSocket.send-binary ws data)
     (WSEvent.Close) ()))
+
+; these three still queue something when they hear of the end
+(defn events-bye [event -params s]
+  (match-ref event
+    (SSEEvent.Connect) (SSEStream.send s "ready")
+    (SSEEvent.Tick) ()
+    (SSEEvent.Close) (SSEStream.send s "bye")))
+
+(defn events-long [event -params s]
+  (match-ref event
+    (SSEEvent.Connect) (SSEStream.send s &(String.allocate 8000000 \x))
+    (SSEEvent.Tick) ()
+    (SSEEvent.Close) (SSEStream.send s "bye")))
+
+; short sleeps, because a signal ends the one it interrupts
+(defn busy [seconds] (for [i 0 (* seconds 10)] (System.sleep-micros 100000)))
+
+(def again true)
+
+; the message "again" stops the server, and `main` starts the next one
+(defn ws-bye [event -params ws]
+  (match-ref event
+    (WSEvent.Connect) (WebSocket.send ws "ready")
+    (WSEvent.Message msg)
+      (do
+        (cond
+          (= msg "busy") (busy 1)
+          (= msg "again") (do (set! again true) (set! App.running false))
+          ())
+        (WebSocket.send ws msg))
+    (WSEvent.Binary data) (WebSocket.send-binary ws data)
+    (WSEvent.Close) (WebSocket.send ws "bye")))
+
+(defn arg [i default]
+  (if (< i (StaticArray.length &System.args))
+    (Maybe.from
+      (Int.from-string (StaticArray.unsafe-nth &System.args i))
+      default)
+    default))
 
 (defn main []
   (let-do [app (-> (App.create)
@@ -88,6 +127,31 @@
                    (App.WSP @"/ws/proto" [@"smoke-v2" @"smoke-v1"] ws-proto)
                    (App.SSE @"/events" events)
                    (App.SSE @"/quiet" quiet)
+                   (App.WS @"/ws/bye" ws-bye)
+                   (App.SSE @"/bye" events-bye)
+                   (App.SSE @"/long" events-long)
+                   (App.GET @"/big"
+                            (fn [r p]
+                              (Response.text (String.allocate 16000000 \x))))
+                   (App.GET @"/half-a-megabyte"
+                            (fn [r p]
+                              (Response.text (String.allocate 500000 \x))))
+                   (App.GET @"/file"
+                            (fn [r p]
+                              (Response.sendfile (StaticArray.unsafe-nth &System.args
+                                                                         4))))
+                   (App.GET @"/busy"
+                            (fn [r p] (do (busy 1) (Response.text @"done"))))
+                   (App.GET @"/busy-for-4"
+                            (fn [r p] (do (busy 4) (Response.text @"done"))))
+                   (App.GET @"/hang"
+                            (fn [r p]
+                              (do
+                                (while true (System.sleep-seconds 1))
+                                (Response.text @"never"))))
+                   (App.GET @"/exit"
+                            (fn [r p]
+                              (do (System.exit 1) (Response.text @"never"))))
                    (App.GET @"/png"
                             (fn [r p]
                               (Response.file "test/static-fixtures/img/red.png")))
@@ -105,9 +169,14 @@
              [])]
     (set! App.sse-tick-interval 1)
     (if (= (StaticArray.length &System.args) 1)
-      (App.serve &app &bh &ah "127.0.0.1" 8437)
-      (let-do [port (Int.from-string (StaticArray.unsafe-nth &System.args 1))]
-        ; lets a SIGFPE end the event loop of a worker
+      (do
+        (set! App.ws-ping-interval 1)
+        (App.serve &app &bh &ah "127.0.0.1" 8437))
+      (do
+        (set! App.stop-timeout (arg 3 App.stop-timeout))
+        ; a signal with a handler, which only interrupts the event loop
         (System.signal System.signal-fpe (fn [_] ()))
         (IO.println "with workers")
-        (App.serve-with-workers &app &bh &ah "127.0.0.1" (Maybe.from port 0) 3)))))
+        (while-do again
+          (set! again false)
+          (App.serve-with-workers &app &bh &ah "127.0.0.1" (arg 1 0) (arg 2 3)))))))

@@ -239,4 +239,8 @@ check "server survived the oversized requests"
 check "workers"
 python3 test/workers-smoke.py "$((PORT + 1))" || fail "worker checks failed"
 
+# 21. a server that has to stop finishes what it has started
+check "clean stop"
+python3 test/stop-smoke.py "$((PORT + 20))" || fail "clean stop checks failed"
+
 echo "smoke: all checks passed"
