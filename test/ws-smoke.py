@@ -11,11 +11,13 @@ import os
 import signal
 import socket
 import struct
+import subprocess
 import sys
 
 HOST = "127.0.0.1"
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8437
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+SERVER_PID = sys.argv[2] if len(sys.argv) > 2 else None
 TIMEOUT = 10.0
 MAX_FRAME = 1 << 20
 MAX_HEAD = 8192
@@ -273,6 +275,47 @@ def silent_client(conn):
     conn.expect_eof("connection stayed open after three pings")
 
 
+def server_kb():
+    out = subprocess.run(["ps", "-o", "rss=", "-p", SERVER_PID],
+                         capture_output=True, check=True).stdout
+    return int(out)
+
+
+def refused_frames():
+    """A frame that ends its connection is freed with it."""
+    def refused():
+        conn = Conn()
+        try:
+            expect_upgrade(conn, "/ws/echo")
+            conn.expect_frame("connect event", OP_TEXT, b"ready")
+            conn.send_frame(OP_TEXT, b"\xff" * 100000, mask=False)
+            conn.expect_frame("close", OP_CLOSE, struct.pack("!H", 1002))
+        finally:
+            conn.close()
+
+    for _ in range(5):
+        refused()
+    before = server_kb()
+    for _ in range(100):
+        refused()
+    grown = server_kb() - before
+    if grown > 3000:
+        raise Failure("the server kept %d KB after 100 frames of 100 KB" % grown)
+
+
+def tiny_fragments(conn):
+    """The work for a fragment doesn't grow with the message."""
+    expect_upgrade(conn, "/ws/echo")
+    conn.expect_frame("connect event", OP_TEXT, b"ready")
+    data = (bytes(range(251)) * 4000)[:1000000]
+    conn.send_frame(OP_BIN, data[:900000], fin=False)
+    # one byte each, masked with zeros
+    conn.sock.sendall(b"".join(b"\0\x81\0\0\0\0%c" % b for b in data[900000:]))
+    conn.send_frame(OP_CONT)
+    if conn.expect_frame("echo", OP_BIN) != data:
+        raise Failure("the echo differs from the message")
+
+
 signal.alarm(120)
 run("the client agrees with the RFC 6455 1.3 accept vector",
     lambda: want("accept vector",
@@ -284,8 +327,11 @@ check("subprotocol negotiation on /ws/proto", subprotocol)
 check("a bad Sec-WebSocket-Version is refused", bad_version)
 check("a keyless upgrade is refused", missing_key)
 check("an unmasked client frame fails the connection", unmasked_frame)
+if SERVER_PID:
+    run("a refused frame leaves no memory behind", refused_frames)
 check("a client that sends data but no pongs stays connected", no_pongs)
 check("a silent client is closed after three pings", silent_client)
+check("a message in 100,000 fragments comes back whole", tiny_fragments)
 
 if failures:
     print("ws: %d check(s) failed" % len(failures))

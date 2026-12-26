@@ -1257,6 +1257,21 @@
     "frame-len-exceeds? passes a normal frame")
 
   (assert-true test
+    (WebSocket.awaits-payload?
+      &(Array.prefix &(WebSocket.encode-text &(String.allocate 200 \x)) 100)
+      App.max-request-size)
+    "awaits-payload? holds for the first half of a frame")
+  (assert-false test
+    (WebSocket.awaits-payload?
+      &(WebSocket.encode-text &(String.allocate 200 \x))
+      App.max-request-size)
+    "awaits-payload? is false for a whole frame")
+  (assert-false test
+    (WebSocket.awaits-payload? &(make-64bit-len-frame 0 0 0 0 0 16 0 1)
+                               App.max-request-size)
+    "awaits-payload? is false for a frame past the cap")
+
+  (assert-true test
     (send-now-delivers-intact-frame)
     "send-now writes a complete frame and returns true")
   (assert-true test
