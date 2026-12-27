@@ -377,6 +377,22 @@ def websocket(quiet):
     return case
 
 
+def websocket_closed_first(start):
+    """What a client sends after its own Close doesn't keep the server."""
+    server = start()
+    client = Client(server.port, UPGRADE)
+    client.head()
+    client.send(b"\x81\x84\0\0\0\0busy")
+    time.sleep(0.3)
+    server.stop()
+    client.send(b"\x88\x82\0\0\0\0\x03\xe8")
+    messages = b"\x81\x05ready\x81\x04busy\x81\x03bye\x88\x02\x03\xe8"
+    want("messages", messages, client.take(len(messages)))
+    client.send(b"\x81\x82\0\0\0\0hi")
+    server.ended(3)
+    client.sock.close()
+
+
 def limit(workers, seconds):
     def case(start):
         server = start(workers, limit=seconds)
@@ -531,6 +547,7 @@ CASES = [
     ("a long event to a slow reader", long_event),
     ("a WebSocket", websocket(0)),
     ("a WebSocket, quiet for 6 seconds", websocket(6)),
+    ("a WebSocket that the client closes", websocket_closed_first),
     ("a limit of 1 second", limit(1, 1)),
     ("a limit of 1 second, workers", limit(WORKERS, 1)),
     ("a limit of 0", limit(1, 0)),

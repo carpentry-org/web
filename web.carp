@@ -919,6 +919,13 @@ or `Nothing` if no subprotocol was negotiated.")
                     (Byte.to-int @(Array.unsafe-nth buf (+ offset 9))))))
               cap))))))
 
+  (hidden awaits-payload?)
+  ; Whether the first frame in `buf` lacks payload, but doesn't exceed `cap`.
+  (defn awaits-payload? [buf cap]
+    (and
+      (frame-len-exceeds? buf 0 (Array.length buf))
+      (not (frame-len-exceeds? buf 0 cap))))
+
   (hidden decode-frame)
   (defn decode-frame [buf offset]
     (let [len (Array.length buf)
@@ -3021,7 +3028,11 @@ after API routes so it acts as a fallback.")
               (Map.put! (ConnState.ws-ping-count cs) &fd &0)
               (let-do [buf (Map.value-ref! (ConnState.read-bufs cs)
                                            &fd
-                                           &(fn [b] @b)
+                                           &(fn [b]
+                                             (if (WebSocket.awaits-payload? b
+                                                                            App.max-request-size)
+                                               []
+                                               @b))
                                            (the (Array Byte) []))
                        route-idx (Map.get (ConnState.ws-route-idx cs) &fd)
                        params (Map.value-ref! (ConnState.ws-params cs)
@@ -3036,7 +3047,9 @@ after API routes so it acts as a fallback.")
                        closing (Map.contains? (ConnState.linger-start cs) &fd)
                        offset 0
                        should-close false]
-                (while-do (and (< offset (Array.length &buf)) (time-left?))
+                (while-do (and (not should-close)
+                               (< offset (Array.length &buf))
+                               (time-left?))
                   ; reject a frame whose declared length exceeds the cap before
                   ; buffering or decoding it — a 64-bit length would otherwise
                   ; overflow Int to a negative length and crash the decoder
@@ -3066,15 +3079,13 @@ after API routes so it acts as a fallback.")
                           (do
                             (Array.push-back! (WebSocket.outbox &ws)
                                               (WebSocket.encode-close-with-code 1002))
-                            (set! should-close true)
-                            (break))
+                            (set! should-close true))
                           ; RFC 6455 §5.1: client frames MUST be masked
                           (not @(WSFrame.masked &frame))
                           (do
                             (Array.push-back! (WebSocket.outbox &ws)
                                               (WebSocket.encode-close-with-code 1002))
-                            (set! should-close true)
-                            (break))
+                            (set! should-close true))
                           ; Control frames: always process immediately (RFC 6455 §5.4)
                           is-control
                           ; but first reject the ones that violate §5.2/§5.5
@@ -3085,8 +3096,7 @@ after API routes so it acts as a fallback.")
                             (do
                               (Array.push-back! (WebSocket.outbox &ws)
                                                 (WebSocket.encode-close-with-code 1002))
-                              (set! should-close true)
-                              (break))
+                              (set! should-close true))
                             (do
                               (cond
                                 (= op 9)
@@ -3102,17 +3112,17 @@ after API routes so it acts as a fallback.")
                                                                                    &ws)
                                   (Array.push-back! (WebSocket.outbox &ws)
                                                     (WebSocket.close-response-frame (WSFrame.payload &frame)))
-                                  (set! should-close true)
-                                  (break))
+                                  (set! should-close true))
                                 ())
-                              (set! offset (+ offset consumed))))
+                              ; an answered Close stays in the buffer for `closing`
+                              (unless should-close
+                                (set! offset (+ offset consumed)))))
                           ; Single data frame too large
                           (> plen App.max-request-size)
                           (do
                             (Array.push-back! (WebSocket.outbox &ws)
                                               (WebSocket.encode-close-with-code 1009))
-                            (set! should-close true)
-                            (break))
+                            (set! should-close true))
                           ; First fragment (FIN=0, opcode 1 or 2)
                           (and (not fin) (or (= op 1) (= op 2)))
                           (if (Map.contains? (ConnState.ws-frag-opcodes cs) &fd)
@@ -3123,15 +3133,13 @@ after API routes so it acts as a fallback.")
                               (Map.remove! (ConnState.ws-frag-start cs) &fd)
                               (Array.push-back! (WebSocket.outbox &ws)
                                                 (WebSocket.encode-close-with-code 1002))
-                              (set! should-close true)
-                              (break))
+                              (set! should-close true))
                             (if (> plen App.ws-max-frag-size)
                               ; First fragment already exceeds limit
                               (do
                                 (Array.push-back! (WebSocket.outbox &ws)
                                                   (WebSocket.encode-close-with-code 1009))
-                                (set! should-close true)
-                                (break))
+                                (set! should-close true))
                               (let-do [payload @(WSFrame.payload &frame)]
                                 (Map.put! (ConnState.ws-frag-opcodes cs) &fd &op)
                                 (Map.put! (ConnState.ws-frag-bufs cs)
@@ -3149,8 +3157,7 @@ after API routes so it acts as a fallback.")
                             (do
                               (Array.push-back! (WebSocket.outbox &ws)
                                                 (WebSocket.encode-close-with-code 1002))
-                              (set! should-close true)
-                              (break))
+                              (set! should-close true))
                             (let [frag-size (Map.value-ref! (ConnState.ws-frag-bufs cs)
                                                             &fd
                                                             &(fn [b]
@@ -3165,20 +3172,24 @@ after API routes so it acts as a fallback.")
                                   (Map.remove! (ConnState.ws-frag-start cs) &fd)
                                   (Array.push-back! (WebSocket.outbox &ws)
                                                     (WebSocket.encode-close-with-code 1009))
-                                  (set! should-close true)
-                                  (break))
-                                (let-do [frag-buf (Map.value-ref! (ConnState.ws-frag-bufs cs)
-                                                                  &fd
-                                                                  &(fn [b] @b)
-                                                                  (the (Array Byte)
-                                                                       []))]
-                                  (for [k 0 plen]
-                                    (Array.push-back! &frag-buf
-                                                      @(Array.unsafe-nth (WSFrame.payload &frame)
-                                                                         k)))
-                                  (if fin
+                                  (set! should-close true))
+                                (let-do [payload (WSFrame.payload &frame)]
+                                  (Map.update-value! (ConnState.ws-frag-bufs cs)
+                                                     &fd
+                                                     &(fn [b]
+                                                       (for [k 0 plen]
+                                                         (Array.push-back! b
+                                                                           @(Array.unsafe-nth payload
+                                                                                              k)))))
+                                  (when fin
                                     ; Message complete — dispatch
-                                    (let-do [orig-op (Map.get (ConnState.ws-frag-opcodes cs)
+                                    (let-do [frag-buf (Map.value-ref! (ConnState.ws-frag-bufs cs)
+                                                                      &fd
+                                                                      &(fn [b]
+                                                                        @b)
+                                                                      (the (Array Byte)
+                                                                           []))
+                                             orig-op (Map.get (ConnState.ws-frag-opcodes cs)
                                                               &fd)]
                                       (Map.remove! (ConnState.ws-frag-bufs cs)
                                                    &fd)
@@ -3198,19 +3209,12 @@ after API routes so it acts as a fallback.")
                                           (do
                                             (Array.push-back! (WebSocket.outbox &ws)
                                                               (WebSocket.encode-close-with-code 1007))
-                                            (set! should-close true)
-                                            (break)))
+                                            (set! should-close true)))
                                         (~(WSRoute.handler (Array.unsafe-nth ws-routes
                                                                              route-idx)) &(WSEvent.Binary @&frag-buf)
                                                                                          &params
-                                                                                         &ws))
-                                      (set! offset (+ offset consumed)))
-                                    ; More fragments expected
-                                    (do
-                                      (Map.put! (ConnState.ws-frag-bufs cs)
-                                                &fd
-                                                &frag-buf)
-                                      (set! offset (+ offset consumed))))))))
+                                                                                         &ws))))
+                                  (set! offset (+ offset consumed))))))
                           ; Unfragmented message (FIN=1, opcode 1 or 2)
                           (and fin (or (= op 1) (= op 2)))
                           (if (Map.contains? (ConnState.ws-frag-opcodes cs) &fd)
@@ -3221,8 +3225,7 @@ after API routes so it acts as a fallback.")
                               (Map.remove! (ConnState.ws-frag-start cs) &fd)
                               (Array.push-back! (WebSocket.outbox &ws)
                                                 (WebSocket.encode-close-with-code 1002))
-                              (set! should-close true)
-                              (break))
+                              (set! should-close true))
                             (do
                               (if (= op 1)
                                 (if (UTF8.valid? (WSFrame.payload &frame))
@@ -3235,8 +3238,7 @@ after API routes so it acts as a fallback.")
                                   (do
                                     (Array.push-back! (WebSocket.outbox &ws)
                                                       (WebSocket.encode-close-with-code 1007))
-                                    (set! should-close true)
-                                    (break)))
+                                    (set! should-close true)))
                                 (~(WSRoute.handler (Array.unsafe-nth ws-routes
                                                                      route-idx))
                                   &(WSEvent.Binary @(WSFrame.payload &frame))
@@ -3247,13 +3249,14 @@ after API routes so it acts as a fallback.")
                           (do
                             (Array.push-back! (WebSocket.outbox &ws)
                                               (WebSocket.encode-close-with-code 1002))
-                            (set! should-close true)
-                            (break))))))
+                            (set! should-close true))))))
                 ; Update read-buf with remaining bytes
-                (if (>= offset (Array.length &buf))
-                  (Map.update-value! (ConnState.read-bufs cs)
-                                     &fd
-                                     &(fn [b] (TcpStream.clear-buf b)))
+                (cond
+                  (= offset 0) ()
+                  (>= offset (Array.length &buf))
+                    (Map.update-value! (ConnState.read-bufs cs)
+                                       &fd
+                                       &(fn [b] (TcpStream.clear-buf b)))
                   (let-do [remaining (the (Array Byte) [])]
                     (for [i offset (Array.length &buf)]
                       (Array.push-back! &remaining @(Array.unsafe-nth &buf i)))

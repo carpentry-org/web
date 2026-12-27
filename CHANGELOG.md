@@ -38,6 +38,13 @@
 - A WebSocket is pinged again after the server has replied on it. So a client
   that is gone or silent is now closed. All it sends counts as a sign of life,
   not only a pong.
+- **A WebSocket frame that ends its connection is freed.** The server kept every
+  frame it refused, such as an unmasked one or text that isn't UTF-8, so any
+  client could use up its memory, by up to 1 MB per connection.
+- **A long WebSocket message no longer keeps the server busy.** The time grew
+  with the square of its size, above all in small fragments: 1 MB in fragments
+  of 100 bytes could run into `App.ws-frag-ttl` and never be answered, while
+  other clients waited.
 
 ## [0.13.0]
 
