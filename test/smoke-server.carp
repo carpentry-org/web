@@ -144,6 +144,10 @@
                             (fn [r p]
                               (Response.text
                                 (SHA1.hex-digest &(Request.body-bytes r)))))
+                   (App.POST @"/echo-bytes"
+                             (fn [r p]
+                               (Response.bytes @"application/octet-stream"
+                                               (Request.body-bytes r))))
                    (App.WS @"/ws/echo" ws-echo)
                    (App.WSP @"/ws/proto" [@"smoke-v2" @"smoke-v1"] ws-proto)
                    (App.SSE @"/events" events)

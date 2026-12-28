@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `Response.bytes` creates a response from an `(Array Byte)` and its content
+  type, such as an image that the app made.
+
+### Changed
+- **The body of a `Response` is an `(Array Byte)`** and is sent whole. It was a
+  `String` and ended at its first NUL byte. Read it as text with
+  `Response.body-string`, and pass bytes to `Response.set-body` and
+  `Response.init`. `println*`, `str` and `prn` of a body still compile, but give
+  a list of numbers.
+- `http` bumped to 0.8.0, which brings `time` 0.8.0.
+
+### Fixed
+- A cookie without `=` is skipped. It used to fail the whole request with a 400.
+
 ## [0.14.0]
 
 ### Added

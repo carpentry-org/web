@@ -132,6 +132,7 @@ Prints `GET /path 200 3ms` for each request. Works with any `log` backend
 (Response.text @"plain text")
 (Response.html @"<h1>hi</h1>")
 (Response.json &json-value)
+(Response.bytes @"image/png" png) ; an (Array Byte)
 (Response.file "path/to/file.pdf")
 (Response.not-found)
 (Response.bad-request)
@@ -209,6 +210,10 @@ an `(Array Byte)`:
 
 Call it while the request is being served, in a handler or in a before- or
 after-hook.
+
+The body of a `Response` is an `(Array Byte)`, and `Response.bytes` makes a
+response from one. `Response.body-string` returns the body as text, up to its
+first NUL byte.
 
 ### Chunked responses
 

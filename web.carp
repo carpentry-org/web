@@ -34,7 +34,7 @@ Events support.
   (SSE \"/events\" clock))
 ```")
 
-(load "git@github.com:carpentry-org/http@0.7.4")
+(load "git@github.com:carpentry-org/http@0.8.0")
 (load "git@github.com:carpentry-org/socket@0.2.8")
 (load "git@github.com:carpentry-org/json@0.8.0")
 (load "git@github.com:carpentry-org/file@0.5.0")
@@ -462,37 +462,41 @@ Returns 20 raw bytes.")
         (Maybe.Nothing)))))
 
 (defmodule Response
-  (doc text "creates a 200 OK response with a plain text body.")
-  (defn text [body]
+  (doc bytes "creates a 200 OK response whose body is the bytes `data`, for an
+image or anything else that is not text.
+
+```
+(Response.bytes @\"image/png\" png)
+```")
+  (defn bytes [content-type data]
     (let [k @"Content-Type"
-          v [@"text/plain; charset=utf-8"]]
-      (init 200 @"OK" @"HTTP/1.1" [] (Map.put {} &k &v) body)))
+          v [content-type]]
+      (init 200 @"OK" @"HTTP/1.1" [] (Map.put {} &k &v) data)))
+
+  (doc text "creates a 200 OK response with a plain text body.")
+  (defn text [body] (bytes @"text/plain; charset=utf-8" (String.to-bytes &body)))
 
   (doc html "creates a 200 OK response with an HTML body.")
-  (defn html [body]
-    (let [k @"Content-Type"
-          v [@"text/html; charset=utf-8"]]
-      (init 200 @"OK" @"HTTP/1.1" [] (Map.put {} &k &v) body)))
+  (defn html [body] (bytes @"text/html; charset=utf-8" (String.to-bytes &body)))
 
   (doc json "creates a 200 OK response with a JSON body.")
   (defn json [j]
-    (let [k @"Content-Type"
-          v [@"application/json"]
-          body (match (JSON.str j) (Result.Success s) s (Result.Error _) @"{}")]
-      (init 200 @"OK" @"HTTP/1.1" [] (Map.put {} &k &v) body)))
+    (let [body (match (JSON.str j) (Result.Success s) s (Result.Error _) @"{}")]
+      (bytes @"application/json" (String.to-bytes &body))))
 
   (doc not-found "creates a 404 Not Found response.")
-  (defn not-found [] (init 404 @"Not Found" @"HTTP/1.1" [] {} @"Not Found"))
+  (defn not-found []
+    (init 404 @"Not Found" @"HTTP/1.1" [] {} (String.to-bytes "Not Found")))
 
   (doc bad-request "creates a 400 Bad Request response.")
   (defn bad-request []
-    (init 400 @"Bad Request" @"HTTP/1.1" [] {} @"Bad Request"))
+    (init 400 @"Bad Request" @"HTTP/1.1" [] {} (String.to-bytes "Bad Request")))
 
   (doc redirect "creates a 302 redirect response to `url`.")
   (defn redirect [url]
     (let [k @"Location"
           v [url]]
-      (init 302 @"Found" @"HTTP/1.1" [] (Map.put {} &k &v) @"")))
+      (init 302 @"Found" @"HTTP/1.1" [] (Map.put {} &k &v) [])))
 
   (doc with-header "adds a header to a response.")
   (defn with-header [r k v]
@@ -554,7 +558,7 @@ callback-based API.")
           (StringBuf.append-str &sb chunk)
           (StringBuf.append-str &sb "\r\n")))
       (StringBuf.append-str &sb "0\r\n\r\n")
-      (let [body (StringBuf.into-string sb)]
+      (let [body (String.to-bytes &(StringBuf.into-string sb))]
         (->
           (init code (Status.reason code) @"HTTP/1.1" [] {} body)
           (with-header @"Transfer-Encoding" @"chunked")
@@ -577,18 +581,18 @@ missing, unreadable or a directory is answered with a `404`.")
   (defn sendfile [path]
     (let [fd (IO.Raw.open path IO.Raw.O-RDONLY)]
       (if (< fd 0)
-        (-> (init 200 @"OK" @"HTTP/1.1" [] {} @"")
+        (-> (init 200 @"OK" @"HTTP/1.1" [] {} [])
             (with-header @"Content-Type" (content-type-for path))
             (with-header @"X-Sendfile" @path))
         (let-do [sz (IO.Raw.fstat-size fd)
                  mt (web-fstat-mtime fd)]
           (ignore (IO.Raw.close-fd fd))
           (if (or (< sz 0l) (< mt 0l))
-            (-> (init 200 @"OK" @"HTTP/1.1" [] {} @"")
+            (-> (init 200 @"OK" @"HTTP/1.1" [] {} [])
                 (with-header @"Content-Type" (content-type-for path))
                 (with-header @"X-Sendfile" @path))
             (let [etag (fmt "\"%x-%x\"" mt sz)]
-              (-> (init 200 @"OK" @"HTTP/1.1" [] {} @"")
+              (-> (init 200 @"OK" @"HTTP/1.1" [] {} [])
                   (with-header @"Content-Type" (content-type-for path))
                   (with-header @"X-Sendfile" @path)
                   (with-header @"ETag" etag)
@@ -600,9 +604,8 @@ a 404 Not Found response if the file is missing or unreadable. The
 [`content-type-for`](#content-type-for). An `ETag` header is computed
 from the SHA-1 hash of the file contents.
 
-A file with a NUL byte does not fit the `String` body and is answered with
-[`sendfile`](#sendfile) instead: the body is empty, and the `ETag` comes from
-the modification time and size.")
+A file with a NUL byte is answered with [`sendfile`](#sendfile) instead: the
+body is empty, and the `ETag` comes from the modification time and size.")
   (defn file [path]
     (if (web-is-directory? path)
       (not-found)
@@ -621,7 +624,7 @@ the modification time and size.")
                         et-k @"ETag"
                         et-v [(fmt "\"%s\"" &(SHA1.hex-digest &bytes))]
                         hdrs (Map.put (Map.put {} &ct-k &ct-v) &et-k &et-v)]
-                    (init 200 @"OK" @"HTTP/1.1" [] hdrs contents)))))))))
+                    (init 200 @"OK" @"HTTP/1.1" [] hdrs bytes)))))))))
 
 ; The raw bytes of the body of the request being served right now, kept
 ; alongside the parsed `Request` because a `Request` body is a `String` and so
@@ -652,7 +655,8 @@ in a test, it returns the bytes of `Request.body`.")
   (defn body-bytes [req]
     (if (= &(String.from-bytes &*web-raw-body*) (body req))
       @&*web-raw-body*
-      (String.to-bytes (body req)))))
+      (String.to-bytes (body req))))
+  (implements body-bytes Request.body-bytes))
 
 (doc Form "provides helpers for parsing `application/x-www-form-urlencoded`
 and `multipart/form-data` request bodies.")
@@ -1684,7 +1688,7 @@ stream and any proxy in front of it from timing out.")
                    @"HTTP/1.1"
                    []
                    {}
-                   reason)))
+                   (String.to-bytes &reason))))
 
 (hidden web-request-complete?)
 (defn web-request-complete? [buf] @(Pair.a &(web-request-status buf 0)))
@@ -1740,7 +1744,7 @@ stream and any proxy in front of it from timing out.")
 (defn web-bodyless-status? [code] (or (< code 200) (= code 204) (= code 304)))
 
 (defn web-finalize-response [resp keep-alive]
-  (let [body-len (String.length (Response.body &resp))
+  (let [body-len (Array.length (Response.body &resp))
         has-te (Map.contains? (Response.headers &resp) "Transfer-Encoding")
         has-cl (Map.contains? (Response.headers &resp) "Content-Length")
         has-date (Map.contains? (Response.headers &resp) "Date")
@@ -2070,7 +2074,7 @@ stream and any proxy in front of it from timing out.")
         ar-k @"Accept-Ranges"
         ar-v [@"bytes"]
         hdrs (Map.put (Map.put {} &cr-k &cr-v) &ar-k &ar-v)]
-    (Response.init 416 @"Range Not Satisfiable" @"HTTP/1.1" [] hdrs @"")))
+    (Response.init 416 @"Range Not Satisfiable" @"HTTP/1.1" [] hdrs [])))
 
 ; Turn a full sendfile response into a 206 with Content-Range and
 ; Accept-Ranges. Content-Length and body are set by web-serialize-response.
@@ -2098,7 +2102,7 @@ stream and any proxy in front of it from timing out.")
         cl-k @"Content-Length"
         cl-v [(Long.str sz)]
         h (Map.put (Map.put hdrs &ar-k &ar-v) &cl-k &cl-v)]
-    (-> resp (Response.set-body @"") (Response.set-headers h))))
+    (-> resp (Response.set-body []) (Response.set-headers h))))
 
 ; HEAD variant: 206 with Content-Range and range-length Content-Length, no body.
 (hidden web-head-partial)
@@ -2113,7 +2117,7 @@ stream and any proxy in front of it from timing out.")
         h (Map.put (Map.put (Map.put hdrs &cr-k &cr-v) &ar-k &ar-v) &cl-k &cl-v)]
     (->
       (Response.with-status resp 206 @"Partial Content")
-      (Response.set-body @"")
+      (Response.set-body [])
       (Response.set-headers h))))
 
 ; The fd and size of the file at `path`, opened for reading, or Nothing when it
@@ -2151,13 +2155,13 @@ stream and any proxy in front of it from timing out.")
     (Maybe.Nothing)
       (if (or (Map.contains? (Response.headers &resp) "Transfer-Encoding")
               (web-bodyless-status? @(Response.code &resp)))
-        (Response.set-body resp @"")
-        (let [body-len (String.length (Response.body &resp))
+        (Response.set-body resp [])
+        (let [body-len (Array.length (Response.body &resp))
               hdrs @(Response.headers &resp)
               cl-k @"Content-Length"
               cl-v [(Int.str body-len)]]
           (-> resp
-              (Response.set-body @"")
+              (Response.set-body [])
               (Response.set-headers (Map.put hdrs &cl-k &cl-v)))))))
 
 ; An entity-tag's opaque tag, weak marker removed (RFC 9110 §8.8.3.2).
@@ -2242,7 +2246,7 @@ stream and any proxy in front of it from timing out.")
           (Response.headers &resp))]
     (-> resp
         (Response.with-status code reason)
-        (Response.set-body @"")
+        (Response.set-body [])
         (Response.set-headers hdrs))))
 
 ; Turn a response into a 304 keeping the headers RFC 9110 §15.4.5 requires.
@@ -2457,7 +2461,7 @@ stream and any proxy in front of it from timing out.")
 (defn web-serialize-response [resp ka file-size]
   (let [clean (if (>= file-size 0l)
           (let [hdrs (Map.remove @(Response.headers &resp) &@"X-Sendfile")]
-            (-> resp (Response.set-body @"") (Response.set-headers hdrs)))
+            (-> resp (Response.set-body []) (Response.set-headers hdrs)))
           resp)
         finalized (web-finalize-response clean ka)
         ; For sendfile: override Content-Length with the actual file size
@@ -2468,9 +2472,8 @@ stream and any proxy in front of it from timing out.")
                                   (Map.put @(Response.headers &finalized)
                                            &cl-key
                                            &cl-val)))
-          finalized)
-        s (Response.str &final)]
-    (String.to-bytes &s)))
+          finalized)]
+    (Response.to-bytes &final)))
 
 (deftype ConnState
   [streams (Map Int TcpStream)

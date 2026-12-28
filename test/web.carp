@@ -248,7 +248,7 @@
   (let [app (App.POST (App.create) @"/up" upload-report)
         pair (web-build-response &app &(no-hooks-before) &(no-hooks) buf)
         resp @(Pair.a &pair)]
-    @(Response.body &resp)))
+    (Response.body-string &resp)))
 
 (defn no-hooks-before []
   (the (Array (Fn [&Request &(Map String String)] (Maybe Response))) []))
@@ -385,7 +385,7 @@
                                   (request-length &buf 0))]
     (Pair.init
       (match-ref &d
-        (WebDispatch.Respond resp _) @(Response.body resp)
+        (WebDispatch.Respond resp _) (Response.body-string resp)
         (WebDispatch.Invalid) @"invalid"
         (WebDispatch.Upgrade _ _ _ _) @"upgrade"
         (WebDispatch.UpgradeRequired) @"upgrade required"
@@ -425,7 +425,7 @@
                      @"/"
                      (fn [r -p] (Response.text (str &(Request.body-bytes r)))))
         pair (web-build-response &app &(no-hooks-before) &(no-hooks) raw)]
-    @(Response.body (Pair.a &pair))))
+    (Response.body-string (Pair.a &pair))))
 
 ; how many bytes `Request.body-bytes` has in a before-hook and in an after-hook
 (defn body-size [req] (Int.str (Array.length &(Request.body-bytes req))))
@@ -436,12 +436,12 @@
           [(fn [r -p] (Maybe.Just (Response.text (body-size r))))])
         ah (the
           (Array (Fn [&Request &(Map String String) Response] Response))
-          [(fn [r -p resp] (Response.set-body resp (body-size r)))])
+          [(fn [r -p resp] (Response.set-body resp (String.to-bytes &(body-size r))))])
         before (web-build-response &app &bh &(no-hooks) raw)
         after (web-build-response &app &(no-hooks-before) &ah raw)]
     (fmt "%s %s"
-         (Response.body (Pair.a &before))
-         (Response.body (Pair.a &after)))))
+         &(Response.body-string (Pair.a &before))
+         &(Response.body-string (Pair.a &after)))))
 
 ; the status `line` is answered with, and how many bytes of its body are left
 (defn left-after [line]
@@ -467,8 +467,25 @@
 
   (assert-equal test
     "hi"
-    (Response.body &(Response.text @"hi"))
+    &(Response.body-string &(Response.text @"hi"))
     "text sets body")
+
+  ; -- Response.bytes --
+  (assert-equal test
+    &(all-bytes)
+    (Response.body &(Response.bytes @"image/png" (all-bytes)))
+    "bytes sets every byte of the body")
+  (assert-equal test
+    &(Maybe.Just @"image/png")
+    &(Response.header &(Response.bytes @"image/png" []) "Content-Type")
+    "bytes sets the Content-Type")
+  (assert-true test
+    (let [wire (web-serialize-response (Response.bytes @"image/png" (all-bytes))
+                                       true
+                                       -1l)
+          n (Array.length &wire)]
+      (= &(all-bytes) &(Array.slice &wire (- n 256) n)))
+    "every byte of a body goes on the wire")
 
   ; -- Response.html --
   (assert-equal test
@@ -483,24 +500,24 @@
     "json returns 200")
   (assert-equal test
     "null"
-    (Response.body &(Response.json &(JSON.Null)))
+    &(Response.body-string &(Response.json &(JSON.Null)))
     "json serializes body")
   (assert-equal test
     "1234567890"
-    (Response.body &(Response.json &(JSON.Num 1234567890.0)))
+    &(Response.body-string &(Response.json &(JSON.Num 1234567890.0)))
     "json serializes a rowid-sized number without dropping digits")
   (assert-equal test
     "0.30000000000000004"
-    (Response.body &(Response.json &(JSON.Num (+ 0.1 0.2))))
+    &(Response.body-string &(Response.json &(JSON.Num (+ 0.1 0.2))))
     "json serializes a double at full precision")
   (assert-equal test
     &(String.from-bytes &[34b 92b 110b 206b 177b 34b])
-    (Response.body
+    &(Response.body-string
       &(Response.json &(JSON.Str (String.from-bytes &[10b 206b 177b]))))
     "json keeps a code point that follows an escaped character")
   (assert-equal test
     &(String.from-bytes &[34b 104b 105b 128b 34b])
-    (Response.body
+    &(Response.body-string
       &(Response.json &(JSON.Str (String.from-bytes &[104b 105b 128b]))))
     "json leaves a byte that is not valid UTF-8 in place")
 
@@ -1169,7 +1186,7 @@
             (Array (Fn [&Request &(Map String String) Response] Response))
             [])
           pair (web-build-response &app &bh &ah &(String.to-bytes &req))]
-      (String.empty? (Response.body (Pair.a &pair))))
+      (Array.empty? (Response.body (Pair.a &pair))))
     "HEAD response has empty body")
 
   ; -- HEAD preserves Content-Length from GET body --
@@ -1241,7 +1258,7 @@
             (Array (Fn [&Request &(Map String String) Response] Response))
             [])
           pair (web-build-response &app &bh &ah &(String.to-bytes &req))]
-      (String.empty? (Response.body (Pair.a &pair))))
+      (Array.empty? (Response.body (Pair.a &pair))))
     "HEAD + chunked has empty body")
 
   ; -- Range resolution: bytes=A-B --
@@ -1509,7 +1526,7 @@
     "HEAD range request sets range-length Content-Length")
   (assert-true test
     (String.empty?
-      (Response.body
+      &(Response.body-string
         &(static-resp
           "HEAD /static/index.html HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\n\r\n")))
     "HEAD range request has no body")
@@ -1623,7 +1640,7 @@
     "HEAD for a sendfile of a directory is a 404")
   (assert-equal test
     ""
-    (Response.body &(static-dir-resp "HEAD /nope"))
+    &(Response.body-string &(static-dir-resp "HEAD /nope"))
     "HEAD for a missing static file has no body")
   (assert-equal test
     "9"
@@ -1633,7 +1650,7 @@
   ; -- chunked request body reaches the handler decoded --
   (assert-equal test
     "hello world"
-    (Response.body
+    &(Response.body-string
       (Pair.a
         &(let [app (-> (App.create)
                        (App.POST @"/echo"
@@ -1651,7 +1668,7 @@
   ; -- a non-chunked body is handed through untouched --
   (assert-equal test
     "6\r\nhello \r\n0\r\n\r\n"
-    (Response.body
+    &(Response.body-string
       (Pair.a
         &(let [app (-> (App.create)
                        (App.POST @"/echo"
@@ -1686,7 +1703,7 @@
 
   (assert-equal test
     "hello"
-    (Response.body
+    &(Response.body-string
       (Pair.a
         &(let [app (-> (App.create)
                        (App.POST @"/echo"
@@ -1703,7 +1720,7 @@
 
   (assert-equal test
     "hello"
-    (Response.body
+    &(Response.body-string
       (Pair.a
         &(let [app (-> (App.create)
                        (App.POST @"/echo"
@@ -1721,7 +1738,7 @@
   ; -- a decoded chunked request is normalized --
   (assert-equal test
     "plain 11"
-    (Response.body
+    &(Response.body-string
       (Pair.a
         &(let [app (-> (App.create)
                        (App.POST @"/echo"
@@ -1875,7 +1892,7 @@
     "a failing If-None-Match on PUT leaves the 200 alone")
   (assert-equal test
     "hi"
-    (Response.body
+    &(Response.body-string
       &(conditional-resp "PUT" "\"abc\"" "" "If-None-Match: \"abc\"\r\n"))
     "a matching If-None-Match on PUT keeps the handler's body")
 
@@ -1984,7 +2001,7 @@
     (Map.contains? (Response.headers &(cached-304 &(no-hooks))) "Content-Type")
     "304 drops Content-Type")
   (assert-true test
-    (String.empty? (Response.body &(cached-304 &(no-hooks))))
+    (Array.empty? (Response.body &(cached-304 &(no-hooks))))
     "304 has no body")
   (assert-false test
     (Map.contains?
@@ -3176,7 +3193,7 @@
 
   (assert-equal test
     "root index\n"
-    (Response.body &(Response.file "test/static-fixtures/index.html"))
+    &(Response.body-string &(Response.file "test/static-fixtures/index.html"))
     "a text file is read into the body")
 
   (assert-equal test

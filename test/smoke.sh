@@ -94,6 +94,11 @@ GOT=$(curl -sf --max-time 30 -w ' %{num_connects} ' \
   || fail "binary PUT errored"
 [ "$GOT" = "$SHA 1 $SHA 0 ok 0" ] || fail "binary body (got: $GOT, sent: $SHA)"
 
+check "binary response"
+curl -sf --max-time 30 --data-binary @"$WORK/blob" \
+  -o "$WORK/blob-back" "$BASE/echo-bytes" || fail "binary response errored"
+cmp -s "$WORK/blob" "$WORK/blob-back" || fail "binary response was cut"
+
 # 6. normalization: the handler sees a plain body with a Content-Length
 check "normalization"
 META=$(curl -sf --max-time 10 -H 'Transfer-Encoding: chunked' \
