@@ -13,6 +13,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 
 HOST = "127.0.0.1"
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8437
@@ -316,6 +317,82 @@ def tiny_fragments(conn):
         raise Failure("the echo differs from the message")
 
 
+def log(name):
+    """The events that the handler got for the connection `name`."""
+    conn = Conn()
+    try:
+        expect_upgrade(conn, "/ws/log/reader")
+        events = conn.expect_frame("log", OP_TEXT).decode().split()
+        return [e.split(":")[1] for e in events if e.startswith(name + ":")]
+    finally:
+        conn.close()
+
+
+def closes(conn):
+    conn.send_frame(OP_CLOSE, struct.pack("!H", 1000))
+    conn.expect_frame("sent at once", OP_TEXT, b"now")
+    conn.expect_frame("queued", OP_TEXT, b"bye")
+    conn.expect_frame("close echo", OP_CLOSE, struct.pack("!H", 1000))
+    conn.expect_eof("after the close echo")
+
+
+def resets(conn):
+    conn.send_frame(OP_PING)
+    conn.expect_frame("pong", OP_PONG)  # so the server has read the message
+    conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                         struct.pack("ii", 1, 0))
+
+
+def is_silent(conn):
+    for i in range(3):
+        conn.expect_frame("ping %d" % (i + 1), OP_PING)
+    conn.expect_eof("after three pings")
+
+
+def is_refused(code, frame):
+    def end(conn):
+        conn.sock.sendall(frame)
+        conn.expect_frame("close", OP_CLOSE, struct.pack("!H", code))
+        conn.expect_eof("after the close")
+    return end
+
+
+ENDS = [
+    ("closes", closes),
+    ("leaves", lambda conn: None),
+    ("resets", resets),
+    ("is-silent", is_silent),
+    ("sends-unmasked", is_refused(1002, b"\x81\x01x")),
+    ("sends-no-utf-8", is_refused(1007, b"\x81\x81\0\0\0\0\xff")),
+    ("sends-too-much", is_refused(1009, b"\x82\xff" + b"\x01" * 12)),
+]
+
+
+EVENTS = ["last", "close-v1"]
+
+
+def hears_the_end(name, end):
+    def fn():
+        conn = Conn()
+        try:
+            expect_upgrade(conn, "/ws/log/" + name, protocols="v1")
+            conn.expect_frame("log", OP_TEXT)
+            conn.send_frame(OP_TEXT, b"last")
+            end(conn)
+        finally:
+            conn.close()
+        deadline = time.monotonic() + TIMEOUT / 2
+        while len(log(name)) < len(EVENTS) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        want("events", EVENTS, log(name))
+    return fn
+
+
+def nothing_after_the_end():
+    for name, _ in ENDS:
+        want("events when the client %s" % name, EVENTS, log(name))
+
+
 signal.alarm(120)
 run("the client agrees with the RFC 6455 1.3 accept vector",
     lambda: want("accept vector",
@@ -332,6 +409,10 @@ if SERVER_PID:
 check("a client that sends data but no pongs stays connected", no_pongs)
 check("a silent client is closed after three pings", silent_client)
 check("a message in 100,000 fragments comes back whole", tiny_fragments)
+for name, end in ENDS:
+    run("the handler gets one Close when the client %s" % name.replace("-", " "),
+        hears_the_end(name, end))
+run("no handler gets a second one later", nothing_after_the_end)
 
 if failures:
     print("ws: %d check(s) failed" % len(failures))

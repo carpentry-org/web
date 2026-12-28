@@ -783,7 +783,8 @@ Handlers receive one of these for each lifecycle event:
 - `Connect`: the connection was upgraded from HTTP
 - `(Message msg)`: a text message arrived
 - `(Binary data)`: a binary message arrived
-- `Close`: the peer requested a close, or the server stops")
+- `Close`: the connection ends, for whatever reason. The handler can still send
+  if the peer sent a Close frame, or if the server stops and has time left")
 (deftype WSEvent
   Connect
   (Message [String])
@@ -2529,6 +2530,7 @@ stream and any proxy in front of it from timing out.")
 
   (doc WS "adds a WebSocket route. The handler is called for each lifecycle
 event ([`WSEvent`](#WSEvent)): `Connect`, `Message`, `Binary`, and `Close`.
+Every connection gets one `Close` as its last event, also when it drops.
 
 ```
 (defn echo [event params ws]
@@ -2785,11 +2787,39 @@ after API routes so it acts as a fallback.")
       (sse-flatten-outbox &s &wbuf)
       wbuf))
 
+  (hidden new-ws)
+  (defn new-ws [cs fd]
+    (WebSocket.init fd
+                    (Map.get-with-default (ConnState.ws-protocol cs)
+                                          &fd
+                                          &(Maybe.Nothing))
+                    []))
+
+  ; Passes `Close` to a WebSocket's handler. Without `ws-params` it has had it.
+  (hidden ws-notify-close)
+  (defn ws-notify-close [cs ws-routes fd ws]
+    (match (Map.get-maybe (ConnState.ws-params cs) &fd)
+      (Maybe.Nothing) ()
+      (Maybe.Just params)
+        (do
+          (Map.remove! (ConnState.ws-params cs) &fd)
+          (~(WSRoute.handler
+            (Array.unsafe-nth ws-routes
+                              (Map.get (ConnState.ws-route-idx cs) &fd))) &(WSEvent.Close)
+                                                                          &params
+                                                                          ws))))
+
   (hidden conn-cleanup)
-  (defn conn-cleanup [cs sse-routes poll fd]
+  (defn conn-cleanup [cs app poll fd]
     (do
+      (when-do (Map.contains? (ConnState.ws-params cs) &fd)
+        ; so that `WebSocket.send-now` fails at once
+        (Map.update-value! (ConnState.streams cs)
+                           &fd
+                           &(fn [s] (TcpStream.shutdown-write s)))
+        (ws-notify-close cs (App.ws-routes app) fd &(new-ws cs fd)))
       (when-do (Map.contains? (ConnState.sse-route-idx cs) &fd)
-        (ignore (sse-notify cs sse-routes fd &(SSEEvent.Close)))
+        (ignore (sse-notify cs (App.sse-routes app) fd &(SSEEvent.Close)))
         (Map.remove! (ConnState.sse-route-idx cs) &fd)
         (Map.remove! (ConnState.sse-params cs) &fd)
         (Map.remove! (ConnState.sse-last-id cs) &fd)
@@ -2813,7 +2843,6 @@ after API routes so it acts as a fallback.")
         (Map.remove! (ConnState.sf-offsets cs) &fd)
         (Map.remove! (ConnState.sf-sizes cs) &fd))
       (Map.remove! (ConnState.ws-route-idx cs) &fd)
-      (Map.remove! (ConnState.ws-params cs) &fd)
       (Map.remove! (ConnState.ws-protocol cs) &fd)
       (Map.remove! (ConnState.ws-frag-bufs cs) &fd)
       (Map.remove! (ConnState.ws-frag-opcodes cs) &fd)
@@ -3039,11 +3068,7 @@ after API routes so it acts as a fallback.")
                                               &fd
                                               &(fn [p] @p)
                                               (the (Map String String) {}))
-                       proto (Map.value-ref! (ConnState.ws-protocol cs)
-                                             &fd
-                                             &(fn [p] @p)
-                                             (the (Maybe String) (Maybe.Nothing)))
-                       ws (WebSocket.init fd proto [])
+                       ws (new-ws cs fd)
                        closing (Map.contains? (ConnState.linger-start cs) &fd)
                        offset 0
                        should-close false]
@@ -3106,10 +3131,7 @@ after API routes so it acts as a fallback.")
                                 (= op 8)
                                 ; close
                                 (do
-                                  (~(WSRoute.handler (Array.unsafe-nth ws-routes
-                                                                       route-idx)) &(WSEvent.Close)
-                                                                                   &params
-                                                                                   &ws)
+                                  (ws-notify-close cs ws-routes fd &ws)
                                   (Array.push-back! (WebSocket.outbox &ws)
                                                     (WebSocket.close-response-frame (WSFrame.payload &frame)))
                                   (set! should-close true))
@@ -3568,13 +3590,10 @@ after API routes so it acts as a fallback.")
                 (queue-close cs rfd))))))))
 
   (hidden flush-closed)
-  (defn flush-closed [cs sse-routes poll]
+  (defn flush-closed [cs app poll]
     (do
       (for [j 0 (Array.length (ConnState.to-close cs))]
-        (conn-cleanup cs
-                      sse-routes
-                      poll
-                      @(Array.unsafe-nth (ConnState.to-close cs) j)))
+        (conn-cleanup cs app poll @(Array.unsafe-nth (ConnState.to-close cs) j)))
       (ConnState.set-to-close! cs [])))
 
   ; The events of the next `ms`, none after a signal, `Nothing` if waiting fails.
@@ -3608,7 +3627,7 @@ after API routes so it acts as a fallback.")
               (handle-readable cs app before-hooks after-hooks poll fd)
             ())))
       (sweep-idle cs (App.sse-routes app) poll)
-      (flush-closed cs (App.sse-routes app) poll)))
+      (flush-closed cs app poll)))
 
   ; Accepts what waits in the listener's queue, which holds fewer than 256.
   (hidden accept-waiting)
@@ -3629,20 +3648,9 @@ after API routes so it acts as a fallback.")
 
   (hidden close-ws)
   (defn close-ws [cs ws-routes poll fd stream]
-    (let-do [params (Map.value-ref! (ConnState.ws-params cs)
-                                    &fd
-                                    &(fn [p] @p)
-                                    (the (Map String String) {}))
-             proto (Map.value-ref! (ConnState.ws-protocol cs)
-                                   &fd
-                                   &(fn [p] @p)
-                                   (the (Maybe String) (Maybe.Nothing)))
-             ws (WebSocket.init fd proto [])
+    (let-do [ws (new-ws cs fd)
              wbuf (the (Array Byte) [])]
-      (~(WSRoute.handler
-        (Array.unsafe-nth ws-routes (Map.get (ConnState.ws-route-idx cs) &fd))) &(WSEvent.Close)
-                                                                                &params
-                                                                                &ws)
+      (ws-notify-close cs ws-routes fd &ws)
       (Array.push-back! (WebSocket.outbox &ws)
                         (WebSocket.encode-close-with-code 1001))
       (ws-flatten-outbox &ws &wbuf)
@@ -3723,7 +3731,7 @@ after API routes so it acts as a fallback.")
                                poll
                                @(Array.unsafe-nth &fds i))
                     ; at once, because the next one may run a handler
-                    (flush-closed cs (App.sse-routes app) poll))))
+                    (flush-closed cs app poll))))
               (set! ms 100))))))
 
   (hidden static-form?)
@@ -3880,7 +3888,7 @@ same kind ends the program at once.")
                   (IO.errorln
                     &(fmt "Connections cut at the stop: %d" (Array.length &open))))
                 (ConnState.set-to-close! &cs open)
-                (flush-closed &cs (App.sse-routes app) &poll))
+                (flush-closed &cs app &poll))
               (Poll.close poll)))))
 
   (private kill)

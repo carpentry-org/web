@@ -243,7 +243,8 @@ and a `WebSocket` handle for sending messages:
 The upgrade handshake (RFC 6455) is handled automatically. Once upgraded,
 the connection uses WebSocket framing over the same non-blocking event
 loop. Text frames, binary frames, ping/pong, and close frames are
-supported.
+supported. Every connection gets one `Close` as its last event, also when it
+drops.
 
 ### Server-Sent Events
 

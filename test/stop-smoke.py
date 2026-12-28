@@ -371,7 +371,8 @@ def websocket(quiet):
             time.sleep(0.4)
             want("exit code before the reply", None, server.proc.poll())
         client.send(b"\x88\x82\0\0\0\0\x03\xe9")
-        server.ended(3)  # less than it waits for a client without a reply
+        # less than it waits for a client without a reply
+        server.ended(3, says=["bye"])
         client.ends()
 
     return case
@@ -389,7 +390,7 @@ def websocket_closed_first(start):
     messages = b"\x81\x05ready\x81\x04busy\x81\x03bye\x88\x02\x03\xe8"
     want("messages", messages, client.take(len(messages)))
     client.send(b"\x81\x82\0\0\0\0hi")
-    server.ended(3)
+    server.ended(3, says=["bye"])
     client.sock.close()
 
 
@@ -438,7 +439,7 @@ def limit_messages_waiting(start):
     client.send(b"\x81\x84\0\0\0\0busy" * 9)
     time.sleep(0.5)
     server.stop()
-    server.ended(says=["Connections cut at the stop: 1"])
+    server.ended(says=["Connections cut at the stop: 1", "bye"])
     want("Close after the limit", False, b"bye" in client.sock.recv(65536))
     client.sock.close()
 
@@ -472,7 +473,7 @@ def stopped_by_the_app(start):
     time.sleep(0.3)
     client.send(OK[20:])
     client.last_answer(b"ok")
-    server.ended(says=["Connections cut at the stop: 1"])
+    server.ended(says=["bye", "Connections cut at the stop: 1"])
     reader.sock.close()
 
 
