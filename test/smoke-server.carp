@@ -87,7 +87,7 @@
           ())
         (WebSocket.send ws msg))
     (WSEvent.Binary data) (WebSocket.send-binary ws data)
-    (WSEvent.Close) (WebSocket.send ws "bye")))
+    (WSEvent.Close) (do (IO.errorln "bye") (WebSocket.send ws "bye"))))
 
 (defn arg [i default]
   (if (< i (StaticArray.length &System.args))

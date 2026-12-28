@@ -783,8 +783,8 @@ Handlers receive one of these for each lifecycle event:
 - `Connect`: the connection was upgraded from HTTP
 - `(Message msg)`: a text message arrived
 - `(Binary data)`: a binary message arrived
-- `Close`: the connection ends, for whatever reason. What the handler queues is
-  sent only if the peer sent a Close frame or the server stops in time")
+- `Close`: the connection ends, for whatever reason. The handler can still send
+  if the peer sent a Close frame, or if the server stops and has time left")
 (deftype WSEvent
   Connect
   (Message [String])
@@ -2795,7 +2795,7 @@ after API routes so it acts as a fallback.")
                                           &(Maybe.Nothing))
                     []))
 
-  ; Passes `Close` to the handler of a WebSocket, once: its params go with that.
+  ; Passes `Close` to a WebSocket's handler. Without `ws-params` it has had it.
   (hidden ws-notify-close)
   (defn ws-notify-close [cs ws-routes fd ws]
     (match (Map.get-maybe (ConnState.ws-params cs) &fd)
