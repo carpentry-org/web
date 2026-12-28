@@ -53,7 +53,11 @@
     (WSEvent.Binary _) ()
     (WSEvent.Close)
       (do
-        (log-ws-event params "close")
+        (log-ws-event params
+                      &(fmt "close-%s"
+                            (match-ref (WebSocket.protocol ws)
+                              (Maybe.Just p) p
+                              (Maybe.Nothing) "none")))
         (WebSocket.send ws "bye")
         (ignore (WebSocket.send-now ws "now")))))
 
@@ -145,7 +149,7 @@
                    (App.SSE @"/events" events)
                    (App.SSE @"/quiet" quiet)
                    (App.WS @"/ws/bye" ws-bye)
-                   (App.WS @"/ws/log/:name" ws-log)
+                   (App.WSP @"/ws/log/:name" [@"v1"] ws-log)
                    (App.SSE @"/bye" events-bye)
                    (App.SSE @"/long" events-long)
                    (App.GET @"/big"

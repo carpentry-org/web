@@ -13,6 +13,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 
 HOST = "127.0.0.1"
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8437
@@ -367,23 +368,29 @@ ENDS = [
 ]
 
 
+EVENTS = ["last", "close-v1"]
+
+
 def hears_the_end(name, end):
     def fn():
         conn = Conn()
         try:
-            expect_upgrade(conn, "/ws/log/" + name)
+            expect_upgrade(conn, "/ws/log/" + name, protocols="v1")
             conn.expect_frame("log", OP_TEXT)
             conn.send_frame(OP_TEXT, b"last")
             end(conn)
         finally:
             conn.close()
-        want("events", ["last", "close"], log(name))
+        deadline = time.monotonic() + TIMEOUT / 2
+        while len(log(name)) < len(EVENTS) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        want("events", EVENTS, log(name))
     return fn
 
 
 def nothing_after_the_end():
     for name, _ in ENDS:
-        want("events when the client %s" % name, ["last", "close"], log(name))
+        want("events when the client %s" % name, EVENTS, log(name))
 
 
 signal.alarm(120)
