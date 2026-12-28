@@ -16,6 +16,8 @@
 - The handlers of event streams and WebSockets get `Close` when the server
   stops, and what they queue then is still sent. The client of a WebSocket gets
   a Close frame with code 1001.
+- **The handler of a WebSocket gets `Close` however the connection ends**, also
+  when it drops. It used to be called only for a Close frame of the client.
 - A worker of `(workers N)` that exits or crashes is replaced, after a pause of
   a second if it lived less than one. A line on stderr says how it ended.
 

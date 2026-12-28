@@ -40,6 +40,23 @@
     (WSEvent.Binary data) (WebSocket.send-binary ws data)
     (WSEvent.Close) ()))
 
+(def ws-events @"")
+
+(defn log-ws-event [params event]
+  (set! ws-events (fmt "%s%s:%s " &ws-events &(Map.get params "name") event)))
+
+; sends the events of all its connections so far to a new one
+(defn ws-log [event params ws]
+  (match-ref event
+    (WSEvent.Connect) (WebSocket.send ws &ws-events)
+    (WSEvent.Message msg) (log-ws-event params msg)
+    (WSEvent.Binary _) ()
+    (WSEvent.Close)
+      (do
+        (log-ws-event params "close")
+        (WebSocket.send ws "bye")
+        (ignore (WebSocket.send-now ws "now")))))
+
 ; these three still queue something when they hear of the end
 (defn events-bye [event -params s]
   (match-ref event
@@ -128,6 +145,7 @@
                    (App.SSE @"/events" events)
                    (App.SSE @"/quiet" quiet)
                    (App.WS @"/ws/bye" ws-bye)
+                   (App.WS @"/ws/log/:name" ws-log)
                    (App.SSE @"/bye" events-bye)
                    (App.SSE @"/long" events-long)
                    (App.GET @"/big"
