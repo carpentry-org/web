@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.15.0]
 
 ### Added
 - `Response.bytes` creates a response from an `(Array Byte)` and its content
