@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.14.0]
 
 ### Added
 - `Request.body-bytes` returns the whole body of a request as an `(Array Byte)`,
@@ -20,6 +20,9 @@
   when it drops. It used to be called only for a Close frame of the client.
 - A worker of `(workers N)` that exits or crashes is replaced, after a pause of
   a second if it lived less than one. A line on stderr says how it ended.
+- `http` bumped to 0.7.4, `socket` to 0.2.8, `json` to 0.8.0, `file` to 0.5.0
+  and `orm` to 0.6.0. A line break in a header value no longer starts a new
+  header, and JSON with the escape `\u0000` in a string is a parse error.
 
 ### Fixed
 - **Without a secret, every signed cookie is refused.** If an app never set one,
