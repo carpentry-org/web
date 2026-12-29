@@ -55,7 +55,8 @@ class Conn:
         out, self.buf = self.buf[:n], self.buf[n:]
         return out
 
-    def handshake(self, path, key=None, version="13", protocols=None):
+    def handshake(self, path, key=None, version="13", protocols=None,
+                  cookie=None):
         if key is None:
             key = base64.b64encode(os.urandom(16)).decode()
         lines = [
@@ -70,6 +71,8 @@ class Conn:
             lines.append("Sec-WebSocket-Version: %s" % version)
         if protocols:
             lines.append("Sec-WebSocket-Protocol: %s" % protocols)
+        if cookie:
+            lines.append("Cookie: %s" % cookie)
         self.sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
         return key, self.read_head()
 
@@ -149,8 +152,9 @@ def accept_for(key):
     return base64.b64encode(digest).decode()
 
 
-def expect_upgrade(conn, path, protocols=None):
-    key, (status, headers) = conn.handshake(path, protocols=protocols)
+def expect_upgrade(conn, path, protocols=None, cookie=None):
+    key, (status, headers) = conn.handshake(path, protocols=protocols,
+                                            cookie=cookie)
     want("status line", "HTTP/1.1 101 Switching Protocols", status)
     want("Upgrade header", "websocket", headers.get("upgrade", "").lower())
     want("Connection header", "upgrade", headers.get("connection", "").lower())
@@ -238,6 +242,17 @@ def missing_key(conn):
              control_status)
     finally:
         control.close()
+
+
+def guarded(conn):
+    _, (status, headers) = conn.handshake("/ws/members")
+    want("status line without a cookie", "HTTP/1.1 401 Unauthorized", status)
+    want("body", b"denied", conn.take(int(headers["content-length"])))
+
+    expect_upgrade(conn, "/ws/members", cookie="user=ada")
+    conn.expect_frame("user on Connect", OP_TEXT, b"hello ada")
+    conn.send_frame(OP_TEXT, b"hi")
+    conn.expect_frame("user on Message", OP_TEXT, b"ada: hi")
 
 
 def large_frame(conn):
@@ -403,6 +418,7 @@ check("a 70000-byte frame round trips on the 64-bit length path", large_frame)
 check("subprotocol negotiation on /ws/proto", subprotocol)
 check("a bad Sec-WebSocket-Version is refused", bad_version)
 check("a keyless upgrade is refused", missing_key)
+check("a before-hook refuses an upgrade and lets the next one through", guarded)
 check("an unmasked client frame fails the connection", unmasked_frame)
 if SERVER_PID:
     run("a refused frame leaves no memory behind", refused_frames)

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **Before-hooks run for WebSockets and event streams, too**, before they open.
+  A login check used to leave both open to everybody. What a hook adds to
+  `params` reaches their handlers. If one of them is meant to be public, a hook
+  that refuses requests has to let its path through.
+
 ## [0.15.0]
 
 ### Added
