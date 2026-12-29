@@ -54,6 +54,8 @@ Unmatched requests go through the error handler.
 
 Before-hooks run before route dispatch, after-hooks run after. Both
 receive the params map, so hooks can annotate it for downstream use.
+Before-hooks also run before a WebSocket or an event stream opens, and an
+answer from one refuses it.
 
 ```clojure
 (defn require-auth [req params]
@@ -250,6 +252,33 @@ the connection uses WebSocket framing over the same non-blocking event
 loop. Text frames, binary frames, ping/pong, and close frames are
 supported. Every connection gets one `Close` as its last event, also when it
 drops.
+
+The handler doesn't see the request, but before-hooks do, and what they add to
+`params` reaches it with every event:
+
+```clojure
+(defn require-login [req params]
+  (match (Request.signed-cookie req "user")
+    (Maybe.Just user) (do (Map.put! params &@"user" &user) (Maybe.Nothing))
+    (Maybe.Nothing)
+      (Maybe.Just
+        (Response.with-status (Response.text @"denied") 401 @"Unauthorized"))))
+
+(defn chat [event params ws]
+  (match-ref event
+    (WSEvent.Message msg)
+      (WebSocket.send ws &(fmt "%s: %s" &(Map.get params "user") msg))
+    _ ()))
+
+(defserver "0.0.0.0" 3000
+  (cookie-secret (Maybe.unsafe-from (IO.getenv "COOKIE_SECRET")))
+  (before require-login)
+  (WS "/chat" chat))
+```
+
+The hooks run once, when the connection opens, so a login that ends later
+doesn't close it. Any website can open a WebSocket to yours in the browser of a
+visitor, so check the `Origin` header in a hook, too (RFC 6455 §10.2).
 
 ### Server-Sent Events
 

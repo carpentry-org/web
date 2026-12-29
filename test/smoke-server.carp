@@ -40,6 +40,24 @@
     (WSEvent.Binary data) (WebSocket.send-binary ws data)
     (WSEvent.Close) ()))
 
+; `/ws/members` is only for clients with a cookie, which names the user
+(defn members-only [req params]
+  (if (/= (URI.path (Request.uri req)) &(Maybe.Just @"/ws/members"))
+    (Maybe.Nothing)
+    (match (Request.cookie req "user")
+      (Maybe.Just user) (do (Map.put! params &@"user" &user) (Maybe.Nothing))
+      (Maybe.Nothing)
+        (Maybe.Just
+          (Response.with-status (Response.text @"denied") 401 @"Unauthorized")))))
+
+(defn ws-members [event params ws]
+  (match-ref event
+    (WSEvent.Connect)
+      (WebSocket.send ws &(fmt "hello %s" &(Map.get params "user")))
+    (WSEvent.Message msg)
+      (WebSocket.send ws &(fmt "%s: %s" &(Map.get params "user") msg))
+    _ ()))
+
 (def ws-events @"")
 
 (defn log-ws-event [params event]
@@ -149,6 +167,7 @@
                                (Response.bytes @"application/octet-stream"
                                                (Request.body-bytes r))))
                    (App.WS @"/ws/echo" ws-echo)
+                   (App.WS @"/ws/members" ws-members)
                    (App.WSP @"/ws/proto" [@"smoke-v2" @"smoke-v1"] ws-proto)
                    (App.SSE @"/events" events)
                    (App.SSE @"/quiet" quiet)
@@ -189,7 +208,7 @@
                    (StaticFile.mount @"/static" @"test/static-fixtures"))
            bh (the
              (Array (Fn [&Request &(Map String String)] (Maybe Response)))
-             [])
+             [members-only])
            ah (the
              (Array (Fn [&Request &(Map String String) Response] Response))
              [])]

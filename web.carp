@@ -2402,6 +2402,20 @@ stream and any proxy in front of it from timing out.")
   (SSEOpen [Int (Maybe String) (Map String String)])
   (Respond [Response Bool]))
 
+; The answer of a before-hook that refuses a WebSocket or an event stream.
+(hidden web-refuse-open)
+(defn web-refuse-open [before-hooks after-hooks raw-req params buf]
+  (let-do [req (Result.from-success (web-decode-body buf @raw-req) @raw-req)]
+    (web-stash-raw-body! buf)
+    (match (web-run-before before-hooks &req params)
+      (Maybe.Nothing) (do (web-set-raw-body! []) (Maybe.Nothing))
+      (Maybe.Just early)
+        (let [resp (web-run-after after-hooks &req params early)]
+          (Maybe.Just
+            (WebDispatch.Respond
+              (if (= (Request.verb &req) "HEAD") (web-strip-head-body resp) resp)
+              (web-keep-alive? &req)))))))
+
 ; Decide what to do with a complete request buffer; converts and parses once.
 (hidden web-dispatch-request)
 (defn web-dispatch-request [app before-hooks after-hooks buf]
@@ -2416,16 +2430,30 @@ stream and any proxy in front of it from timing out.")
               (Maybe.Just info)
                 (if (< @(Pair.a (Pair.b &info)) 0)
                   (WebDispatch.UpgradeRequired)
-                  (WebDispatch.Upgrade @(Pair.a &info)
-                                       @(Pair.a (Pair.b &info))
-                                       @(Pair.a (Pair.b (Pair.b &info)))
-                                       @(Pair.b (Pair.b (Pair.b &info)))))
+                  (match (web-refuse-open before-hooks
+                                          after-hooks
+                                          &req
+                                          (Pair.b (Pair.b (Pair.b &info)))
+                                          buf)
+                    (Maybe.Just refusal) refusal
+                    (Maybe.Nothing)
+                      (WebDispatch.Upgrade @(Pair.a &info)
+                                           @(Pair.a (Pair.b &info))
+                                           @(Pair.a (Pair.b (Pair.b &info)))
+                                           @(Pair.b (Pair.b (Pair.b &info))))))
               (Maybe.Nothing)
                 (match (web-sse-info &req (App.sse-routes app))
                   (Maybe.Just si)
-                    (WebDispatch.SSEOpen @(Pair.a &si)
-                                         @(Pair.a (Pair.b &si))
-                                         @(Pair.b (Pair.b &si)))
+                    (match (web-refuse-open before-hooks
+                                            after-hooks
+                                            &req
+                                            (Pair.b (Pair.b &si))
+                                            buf)
+                      (Maybe.Just refusal) refusal
+                      (Maybe.Nothing)
+                        (WebDispatch.SSEOpen @(Pair.a &si)
+                                             @(Pair.a (Pair.b &si))
+                                             @(Pair.b (Pair.b &si))))
                   (Maybe.Nothing)
                     (let [pair (do
                             (web-stash-raw-body! buf)
@@ -2535,6 +2563,10 @@ stream and any proxy in front of it from timing out.")
 event ([`WSEvent`](#WSEvent)): `Connect`, `Message`, `Binary`, and `Close`.
 Every connection gets one `Close` as its last event, also when it drops.
 
+Before-hooks run once, before the connection opens: one that answers refuses it,
+and what they add to `params` reaches the handler. A login that ends later
+doesn't close the connection.
+
 ```
 (defn echo [event params ws]
   (match-ref event
@@ -2583,6 +2615,8 @@ each lifecycle event ([`SSEEvent`](#SSEEvent)): `Connect`, `Tick` and `Close`.
 `Tick` fires every `App.sse-tick-interval` seconds; when it queues nothing, a
 comment line goes out instead so idle streams survive proxies. Server-Sent
 Events are one-way, so anything the client writes to the stream is ignored.
+
+Before-hooks run once, before the stream opens, as for [`WS`](#WS).
 
 ```
 (defn clock [event params s]

@@ -458,6 +458,55 @@
            req (parse-req "GET / HTTP/1.1\r\nHost: x\r\n\r\n")]
     (fmt "%d %d" (dispatch-code &d) (Array.length &(Request.body-bytes &req)))))
 
+; two before-hooks and an after-hook for WebSockets and event streams
+(defn put-size [req params]
+  (do (Map.put! params &@"size" &(body-size req)) (Maybe.Nothing)))
+(defn refuse-eve [req -params]
+  (if (web-ends-with? &(web-request-path req) "/eve")
+    (Maybe.Just
+      (Response.with-status (Response.text @"denied") 401 @"Unauthorized"))
+    (Maybe.Nothing)))
+(defn add-size [-req params resp]
+  (Response.with-header resp @"X-Size" (Map.get params "size")))
+
+; what becomes of the request `buf`, and the size that the hooks passed on
+(defn dispatch-hooked [buf]
+  (let [app (-> (App.create)
+                (App.WS @"/ws/:name" (fn [-e -ps -w] ()))
+                (App.SSE @"/events/:name" (fn [-e -ps -s] ())))
+        bh (the
+          (Array (Fn [&Request &(Map String String)] (Maybe Response)))
+          [put-size refuse-eve])
+        ah (the
+          (Array (Fn [&Request &(Map String String) Response] Response))
+          [add-size])]
+    (match (web-dispatch-request &app &bh &ah buf)
+      (WebDispatch.Respond resp ka)
+        (fmt "%d '%s' of %s, size %s, %s"
+             @(Response.code &resp)
+             &(Response.body-string &resp)
+             &(header-val &(web-finalize-response @&resp ka) "Content-Length")
+             &(header-val &resp "X-Size")
+             (if ka "keep-alive" "close"))
+      (WebDispatch.Upgrade _ _ _ ps)
+        (fmt "upgrade for %s, size %s"
+             &(Map.get &ps "name")
+             &(Map.get &ps "size"))
+      (WebDispatch.SSEOpen _ _ ps)
+        (fmt "stream for %s, size %s"
+             &(Map.get &ps "name")
+             &(Map.get &ps "size"))
+      (WebDispatch.UpgradeRequired) @"upgrade required"
+      (WebDispatch.Invalid) @"invalid")))
+
+(defn upgrade [line version connection]
+  (String.to-bytes
+    &(fmt
+      "%s HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: %s\r\nSec-WebSocket-Version: %d\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+      line
+      connection
+      version)))
+
 (deftest test
   ; -- Response.text --
   (assert-equal test
@@ -3652,4 +3701,48 @@
         (Form.decode-multipart
           &(String.from-bytes &(mp-body &[1b 0b 2b 3b 4b]))
           "bb")))
-    "the String-based decode still loses a binary part, which is the reason the byte-based one exists"))
+    "the String-based decode still loses a binary part, which is the reason the byte-based one exists")
+
+  ; -- before-hooks for WebSockets and event streams --
+  (assert-equal test
+    "401 'denied' of 6, size 0, keep-alive"
+    &(dispatch-hooked &(upgrade "GET /ws/eve" 13 "Upgrade"))
+    "a before-hook can refuse a WebSocket")
+  (assert-equal test
+    "401 'denied' of 6, size 0, keep-alive"
+    &(dispatch-hooked &(request-with "GET /events/eve" &[]))
+    "a before-hook can refuse an event stream")
+  (assert-equal test
+    "upgrade for ada, size 0"
+    &(dispatch-hooked &(upgrade "GET /ws/ada" 13 "Upgrade"))
+    "a WebSocket gets what a before-hook adds to params")
+  (assert-equal test
+    "stream for ada, size 0"
+    &(dispatch-hooked &(request-with "GET /events/ada" &[]))
+    "an event stream gets what a before-hook adds to params")
+  (assert-equal test
+    "401 'denied' of 6, size 0, close"
+    &(dispatch-hooked &(upgrade "GET /ws/eve" 13 "Upgrade, close"))
+    "a refused WebSocket still honours Connection: close")
+  (assert-equal test
+    "401 '' of 6, size 0, keep-alive"
+    &(dispatch-hooked &(upgrade "HEAD /ws/eve" 13 "Upgrade"))
+    "a refused HEAD request gets no body")
+  (assert-equal test
+    "upgrade required"
+    &(dispatch-hooked &(upgrade "GET /ws/eve" 8 "Upgrade"))
+    "a bad Sec-WebSocket-Version is told before the hooks run")
+  (assert-equal test
+    "401 'denied' of 6, size 256, keep-alive"
+    &(dispatch-hooked &(request-with "GET /events/eve" &(all-bytes)))
+    "a before-hook of an event stream has the whole body")
+  (assert-equal test
+    "401 'denied' of 6, size 256, keep-alive"
+    &(dispatch-hooked &(request-with-chunks "GET /events/eve" &(all-bytes)))
+    "a before-hook of an event stream has the dechunked body")
+  (assert-equal test
+    0
+    (do
+      (ignore (dispatch-hooked &(request-with "GET /events/ada" &(all-bytes))))
+      (Array.length &*web-raw-body*))
+    "an event stream that opens leaves no body behind"))
